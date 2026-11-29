@@ -83,6 +83,18 @@ jobs:
           done
           echo "::error::Android command-line SDK tools are missing"
           exit 1
+      # Keep task outputs separate from the dependency cache: the latter's
+      # immutable key is based on build files, not changing source inputs.
+      - name: Restore trusted compile-only Gradle task outputs
+        id: compile-cache
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/betternet-compile-cache
+          key: bn-compile-v1-${{ runner.os }}-${{ runner.arch }}-jdk17-sdk36-${{ hashFiles('**/*.gradle.kts', 'gradle.properties', 'gradle/**', 'scripts/ci_compile_cache.init.gradle') }}-${{ hashFiles('app/src/**') }}
+          restore-keys: |
+            bn-compile-v1-${{ runner.os }}-${{ runner.arch }}-jdk17-sdk36-${{ hashFiles('**/*.gradle.kts', 'gradle.properties', 'gradle/**', 'scripts/ci_compile_cache.init.gradle') }}-
       - name: Test and build
         shell: bash
         run: |
@@ -91,8 +103,13 @@ jobs:
           set -o pipefail
           build_log="$(mktemp)"
           trap 'rm -f "$build_log"' EXIT
+          # Manual provenance/attestation runs must compile from scratch.
+          cache_flags=(--no-build-cache)
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            cache_flags=(--build-cache --init-script "$PWD/scripts/ci_compile_cache.init.gradle")
+          fi
           for attempt in 1 2 3; do
-            if ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug 2>&1 | tee "$build_log"; then
+            if ./gradlew --no-daemon "${cache_flags[@]}" :app:testDebugUnitTest :app:lintDebug :app:assembleDebug 2>&1 | tee "$build_log"; then
               exit 0
             fi
             if (( attempt == 3 )) || ! grep -Eq 'Received status code 429|Too Many Requests' "$build_log"; then
@@ -147,6 +164,28 @@ jobs:
             app/build/outputs/apk/debug/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
+
+      # Publish only from a successful main push, never from a PR or manual
+      # attestation run. Avoid storing oversized experimental caches.
+      - name: Bound compile cache storage
+        id: compile-cache-size
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.compile-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          if [[ -d "$RUNNER_TEMP/betternet-compile-cache" ]]; then
+            bytes=$(du -sb "$RUNNER_TEMP/betternet-compile-cache" | cut -f1)
+            echo "Compile cache bytes: $bytes"
+            if (( bytes <= 33554432 )); then
+              echo "save=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: Save verified compile-only Gradle task outputs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.compile-cache-size.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/betternet-compile-cache
+          key: ${{ steps.compile-cache.outputs.cache-primary-key }}
 
   attest:
     name: Verify and attest manually requested debug APK
