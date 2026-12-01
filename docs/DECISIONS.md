@@ -39,6 +39,9 @@ DEC-024 replaces the interview draft's conflicting DEC-014 dashboard identifier;
 | DEC-022 | **Real user outcomes, measurable value, customization and trust define success** | Aspire to global accessibility, particularly severely constrained networks and low-resource users |
 | DEC-023 | **Third-party VPN coexistence where compatible** | Preserve useful non-VPN functions without silent VPN takeover or bypass |
 
+| DEC-025 | **Owner-managed protected main (solo maintainer)** | Owner selected policy A on 2026-12-02: PRs, up-to-date required CI/security checks, no force push/deletion, no mandatory external reviewer; owner controls final merge. |
+| DEC-026 | **Use a separate server for physical A1 testing** | Owner selected a separate server (not the personal Mini PC/LAN relay) on 2026-12-02. Test handset, server identity/authorization and destination remain undecided. No server purchase/deployment or VPN activation approved. |
+
 Selections of A+B+C+D in the interview describe **available choices, future scope, or complementary outcomes**, not concurrent activation or authorization to override safety. Q7 selected both self-hosted/public nodes while explicitly leaving operational details uncertain.
 
 ## Recommended engineering defaults (not owner approvals to deploy)
@@ -57,7 +60,7 @@ Selections of A+B+C+D in the interview describe **available choices, future scop
 | OPEN-002 | User-visible terms, payment processor, fees/refunds and regions; owner + operator policy | Billing and paid node transaction code |
 | OPEN-003 | Exact community verifier roles, appeals, directory keys/hosting, moderation retention; owner + community governance | Trust badges and production public node directory |
 | OPEN-004 | Diagnostics schema, maximum on-device/remote retention and exact optional recipient/collector; owner + privacy review | Any telemetry receiving endpoint or automatic upload |
-| OPEN-005 | Approved actual Android test devices, separate non-personal test gateway, first browser/app/test host and OS support; owner/testers | A1 device PASS, live relay deployment or public active VPN preview |
+| OPEN-005 | Approved actual Android test devices (undecided), identity/authorization of the separate non-personal test gateway (DEC-026), first browser/app/test host and OS support; owner/testers | A1 device PASS, live relay deployment or public active VPN preview |
 | OPEN-006 | Prioritized sharing first release: same-LAN, authenticated remote relay, or both; owner/user research | First sharing transfer protocol design and network privileges |
 | OPEN-007 | GitHub-native executable feature packaging/removal strategy and migration path; product/Android maintainer | Claims that optional code can be individually uninstalled or genuinely free installed APK bytes |
 | OPEN-008 | Privacy-routing/Tor-like module threat model, supported OS/protocol matrix, risk disclosure; privacy/security reviewer | Public anonymity, censorship-avoidance, or no-metadata claims |

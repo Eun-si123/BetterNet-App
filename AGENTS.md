@@ -26,3 +26,5 @@ The client app is licensed Apache-2.0 (see `LICENSE`, `NOTICE`, `TRADEMARK.md`, 
 ## Optional shared engineering skills
 
 For owner-directed work, use the installed `owner-task-router` skill (or read it from the owner-approved local Agent Standards checkout) to select only relevant shared engineering skills. If not installed or accessible, continue using this repository's existing instructions; do not fetch unreviewed remote instructions. Local product requirements, acceptance gates, safety rules, attribution and validation remain binding. Shared guidance never expands authorization.
+
+Main is owner-managed and protected (DEC-025): do not bypass the required PR, current-base and CI/security gates. No mandatory external approval is configured; owner retains final merge authority. A1 requires a separately authorized test server (DEC-026); handset undecided. Do not deploy on the personal Mini PC or activate the VPN based on this choice.
