@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   change-scope:
-    name: Change scope (fail open)
+    name: Android change scope
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -34,7 +34,7 @@ jobs:
   docs:
     name: Markdown-only documentation validation
     needs: change-scope
-    if: needs.change-scope.outputs.heavy == 'false' && (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null)
+    if: needs.change-scope.outputs.heavy == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -50,8 +50,7 @@ jobs:
 
   build:
     needs: change-scope
-    # Skip cosmetic PR edits; only a base change merits another build.
-    if: needs.change-scope.outputs.heavy == 'true' && (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null)
+    if: needs.change-scope.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -195,6 +194,28 @@ jobs:
         with:
           path: ${{ runner.temp }}/betternet-compile-cache
           key: ${{ steps.compile-cache.outputs.cache-primary-key }}
+
+  required-gate:
+    name: Android required gate
+    needs: [change-scope, docs, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require successful classification and the selected validation lane
+        env:
+          SCOPE: ${{ needs.change-scope.result }}
+          HEAVY: ${{ needs.change-scope.outputs.heavy }}
+          DOCS: ${{ needs.docs.result }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          set -euo pipefail
+          test "$SCOPE" = success
+          case "$HEAVY" in
+            true) test "$BUILD" = success ;;
+            false) test "$DOCS" = success ;;
+            *) exit 1 ;;
+          esac
 
   attest:
     name: Verify and attest manually requested debug APK
