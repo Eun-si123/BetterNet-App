@@ -77,3 +77,11 @@ device environment, expected and observed results, sanitized failure logs,
 PASS/FAIL/NOT RUN, and whether any traffic or credential left the device.
 Never infer a released feature from a Draft PR or a network speedup from a
 successful parser/localhost unit test.
+
+## Integration and governance (2026-12-02)
+
+At main 9775f8e, PR #7 and #18 had merge conflicts; #20 and #22 depend on #7, and #19 is already incorporated in #22. Main was initially unprotected; owner-selected policy A is now active in [ruleset 28496507](https://github.com/Eun-si123/BetterNet-App/rules/28496507), with PRs, required up-to-date CI/security checks, no external review requirement, no bypass actors, no force-push/deletion. PR #49 was merged normally under the ruleset. Issue #29 records nine remaining build-tool advisories as of 2026-11-25; the 2026-12-02 API check returned eight (1 critical, 3 high, 4 medium). No physical device or active VPN result is inferred from these records.
+
+Owner decision (2026-12-02): separate A1 test server, handset undecided; no deployment or device activation authorized by this choice. PR #7/#20/#22 conflicts were resolved; latest hosted checks passed on 821c9ac / 4e4bb28 / ad1574db before the #49 main merge. Revalidate on the new combined source before any integration. Mini-PC local Android 357/357 JVM, lint, debug APK, manifest and APK secret checks passed; 52 script tests and 9 gateway tests passed. Physical A1 remains NOT RUN.
+
+The latest main includes PR #18 and #49; current draft needs new CI. Physical A1 remains NOT RUN.

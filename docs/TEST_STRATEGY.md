@@ -190,3 +190,9 @@ For each future optional component measure **baseline signed APK/download size, 
 `Date | repo ref + full SHA | app version/OS/device | test stage | selected app and protocol | fixture or genuine endpoint | expected result | observed result | PASS/FAIL/BLOCKED/NOT RUN | privacy/traffic boundary | known limitations | rollback`.
 
 A public experimental APK may be **diagnostic-only** while A1 forwarding is unverified; never turn its presence into a claim of full Internet optimization. Signed beta and stable require separately documented user/security acceptance.
+
+## Separate-server A1 acceptance preparation (DEC-026)
+
+The owner selected a separate test server; handset, server identity, operator authorization and independent HTTPS origin are not selected. The loopback reference remains local-only. Do not expose it by merely changing its bind address.
+
+Before an approved field run, record a dedicated disposable server, its DNS name and publicly trusted TLS certificate, exact numeric HTTPS target and DNS-over-TLS resolver, source-client access restriction, disposable authentication, bounded test window, quotas and teardown. The origin should return a distinctive non-personal response independently verifiable. Validate selected-app versus unrelated-app isolation, OFF/ON result, denied bearer/target, Stop/revoke/timeout and no residual route. Do not persist actual tokens or network identities in public evidence. No purchase, deployment or network activation is approved by this document; report BLOCKED until specific operator/device/endpoints are authorized.
