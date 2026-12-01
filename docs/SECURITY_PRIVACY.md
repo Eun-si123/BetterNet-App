@@ -22,7 +22,7 @@ Exit nodes and network providers can still observe IP addresses, DNS metadata, c
 
 1. Request consent for the specific scoped function. No automatic whole-phone capture or background service started by reading a roadmap or opening diagnostics.
 2. Choose a known safe underlying Android `Network`; bind/protect gateway sockets and fail closed on unavailable or changed network identity, missing consent or invalid credentials. Revalidation must happen after blocking work.
-3. On gateway outage: **daily use** may knowingly fall back to direct access, visibly; **strict** asks for a verified OS-supported block/lockdown behavior and never silently falls back. No strict security claim until real-device crash/reboot/leak tests are done. Existing Draft PR #7 has always-on deliberately disabled.
+3. On gateway outage: **daily use** may knowingly fall back to direct access, visibly; **strict** asks for a verified OS-supported block/lockdown behavior and never silently falls back. No strict security claim until real-device crash/reboot/leak tests are done. Merged PR #7 has always-on deliberately disabled.
 4. No blanket bypass of other VPNs. Unexpected starts/restarts, revoke, stopped app, stale server trust and failed cleanup must not leave a hidden forwarding session active.
 5. Network probes can cost money and leak destination metadata. Require explicit request for optional external probes and show the affected network and endpoint category.
 
