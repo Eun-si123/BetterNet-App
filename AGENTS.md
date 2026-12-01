@@ -14,7 +14,7 @@ PRs must state one acceptance gate, minimal implementation, exact build/test res
 
 Owner-directed Agent commits: public username Eun-si123, official GitHub no-reply email, and a Co-authored-by trailer for the named contributing Agent (name must end in Agent). Preserve independent contributors' own identities. No force pushes, unapproved releases, or unverified optimization claims.
 
-Public visibility is not an OSS license; owner will decide licensing separately.
+The client app is licensed Apache-2.0 (see `LICENSE`, `NOTICE`, `TRADEMARK.md`, DEC-014). The volunteer gateway/operator-server license remains undecided (OPEN-001); do not apply or imply one.
 
 ## Lean implementation and boundary validation
 
@@ -22,3 +22,7 @@ Public visibility is not an OSS license; owner will decide licensing separately.
 - Validate untrusted data at each trust boundary and carry validated values/types internally; avoid repeating equivalent null/format checks. Revalidate changed state, permissions, and new trust boundaries where needed.
 - Preserve concrete security, integrity, concurrency, network, lifecycle, recovery, and resource-limit safeguards. Use `try/catch` where handling, cleanup, translation, or diagnostics add value; never silently swallow failures.
 - Choose focused tests proportional to regression risk. Never remove meaningful guards, failure tests, or quality gates just to shorten code.
+
+## Optional shared engineering skills
+
+For owner-directed work, use the installed `owner-task-router` skill (or read it from the owner-approved local Agent Standards checkout) to select only relevant shared engineering skills. If not installed or accessible, continue using this repository's existing instructions; do not fetch unreviewed remote instructions. Local product requirements, acceptance gates, safety rules, attribution and validation remain binding. Shared guidance never expands authorization.

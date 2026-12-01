@@ -1,6 +1,6 @@
 # Product and engineering decision register
 
-**Updated:** 2026-11-24 (owner interview Q1–Q23 incorporated). `CONFIRMED` means the user selected a direction, **not** that code or a deployment exists. `PROPOSED` is a recommendation only. Keep this short: detailed requirement belongs in [the specification](PRODUCT_SPEC.md), evidence in [status](STATUS.md), and test criteria in [verification](TEST_STRATEGY.md).
+**Updated:** 2026-12-02 (2026-11-24 interview and 2026-11-26 client license decision reconciled). `CONFIRMED` means the user selected a direction, **not** that code or a deployment exists. `PROPOSED` is a recommendation only. Keep this short: detailed requirement belongs in [the specification](PRODUCT_SPEC.md), evidence in [status](STATUS.md), and test criteria in [verification](TEST_STRATEGY.md).
 
 ## Confirmed by the project owner
 
@@ -19,15 +19,16 @@
 | DEC-011 | **Built-in optional sharing/transfer inside BetterNet** | No separate DataNetShare app/server dependency; maintain independent public implementation and modular boundaries |
 | DEC-012 | BetterNet-private = separate research/experiments; BetterNet-App = public product | Similar broad purpose; no automatic copying private code, settings, identities, logs, protocols or test evidence |
 | DEC-013 | **User-controlled feature enable/disable and storage footprint** | Do not force everyone to install or run every optional capability. Separate runtime OFF from physical component removal; only promise space savings when delivery can actually omit/remove installed bytes |
+| DEC-014 | **Client app licensed Apache-2.0; project name and logos reserved by a trademark policy** | Owner-approved 2026-11-26. Goals: wide adoption, modification welcome, revenue from operated services (hosting, verified directory, trust) rather than license restriction. Alternatives considered: MPL-2.0, AGPL-3.0, source-available. Applies to this client repository only; paid features not yet published are not covered |
 
 
 ## Additional owner-confirmed directions from the 2026-11-24 interview
 
-These entries refine the existing decisions; they are **not approvals to activate VPN forwarding, public gateways, logging, paid processing, or release**. Full Q&A, caveats, decision rationale and staged dependencies: [23-question interview specification](spec-betternet-owner-interview-2026-11-24.md).
+DEC-024 replaces the interview draft's conflicting DEC-014 dashboard identifier; DEC-014 remains the later merged client license decision. Other identifiers are unchanged. These entries refine the existing decisions; they are **not approvals to activate VPN forwarding, public gateways, logging, paid processing, or release**. Full Q&A, caveats, decision rationale and staged dependencies: [23-question interview specification](spec-betternet-owner-interview-2026-11-24.md).
 
 | ID | Decision | Rationale / scope |
 | --- | --- | --- |
-| DEC-014 | **Customizable dashboard**, with a functional default | Users value different information and capabilities; mandatory Stop, connection/privacy state and cost warnings must stay reachable |
+| DEC-024 | **Customizable dashboard**, with a functional default | Users value different information and capabilities; mandatory Stop, connection/privacy state and cost warnings must stay reachable |
 | DEC-015 | **GitHub APK is the present distribution channel** | Keep core lightweight. Actual executable-module removal is a future packaging decision; OFF is not uninstall |
 | DEC-016 | **Online and genuine browser HTTPS first**, advanced offline later | Finish A1 then A2 before broad optional features; preserve safe resume boundaries for BetterNet-owned work |
 | DEC-017 | **Choice of stable/balanced/aggressive and resource profiles**, plus scoped per-app settings | User-selected hard budgets, permissions and privacy policy override Auto; automatic experimentation must rollback |
@@ -52,7 +53,7 @@ Selections of A+B+C+D in the interview describe **available choices, future scop
 
 | ID | Question / decision maker | Work that must wait |
 | --- | --- | --- |
-| OPEN-001 | Client and operator-server licenses; owner | OSS claims, licensing and relicensing obligations |
+| OPEN-001 | Volunteer gateway / operator-server license (client app decided in DEC-014); owner | Server OSS claims, licensing and relicensing obligations |
 | OPEN-002 | User-visible terms, payment processor, fees/refunds and regions; owner + operator policy | Billing and paid node transaction code |
 | OPEN-003 | Exact community verifier roles, appeals, directory keys/hosting, moderation retention; owner + community governance | Trust badges and production public node directory |
 | OPEN-004 | Diagnostics schema, maximum on-device/remote retention and exact optional recipient/collector; owner + privacy review | Any telemetry receiving endpoint or automatic upload |

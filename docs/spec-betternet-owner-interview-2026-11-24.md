@@ -42,7 +42,7 @@ Four complementary success pillars, **not interchangeable scores**:
 | Q18 · Lightweight web | D: several supported approaches; start with easier things | First ordinary HTTPS; later opted-in browser-based simplification; no silent TLS MITM |
 | Q19 · Bandwidth | D: automatic priority + user override | No unbounded starvation or unsupported control outside app/OS authority |
 | Q20 · Risk policy | D, with A+B+C selectable | Stable / balanced / aggressive / per-app policies, trial-and-rollback within safety bounds |
-| Q21 · Economics | D: volunteer, free, donation, paid, self-hosted | Transparent cost/quota; **billing and licenses not approved** |
+| Q21 · Economics | D: volunteer, free, donation, paid, self-hosted | Transparent cost/quota; **billing and server license not approved at interview; client Apache-2.0 subsequently approved (DEC-014)** |
 | Q22 · Release | A is essential; “all” adds experimental, staged and feature-level gates | High safety bar for active routing; diagnostic-only GitHub preview may be earlier, clearly labeled |
 | Q23 · Success | A+B+C+D; aspiration: BetterNet spread worldwide | Real outcomes + evidence + customization + trust and accessibility, not mere marketing/reach |
 
