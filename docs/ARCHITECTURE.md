@@ -1,19 +1,31 @@
 # Architecture and technical boundaries
 
-**Design review document, 2026-11-08.** Separate what actually exists on `main`, code in the [open implementation Draft PR #7](https://github.com/Eun-si123/BetterNet-App/pull/7), and proposed future interfaces. Do not read a diagram as an active Android service.
+**Design review document, 2026-12-02.** Separate the merged dormant foundation in #7, combined debug activation in #20, and proposed future interfaces. Do not read a diagram as an active Android service.
 
 ## Existing Android default branch (`MAIN`)
 
 - [`MainActivity.kt`](../app/src/main/java/io/betternet/next/MainActivity.kt): local network-state display and app-choice UI; no production traffic forwarding.
 - [`AppChoice.kt`](../app/src/main/java/io/betternet/next/AppChoice.kt), [`VpnReadiness.kt`](../app/src/main/java/io/betternet/next/VpnReadiness.kt), [`ConnectionState.kt`](../app/src/main/java/io/betternet/next/ConnectionState.kt): local selection, readonly readiness and status primitives.
-- [`AndroidManifest.xml`](../app/src/main/AndroidManifest.xml): network-state permission and launcher activity; does **not** declare an active VPN service in this default-branch revision.
+- [`AndroidManifest.xml`](../app/src/main/AndroidManifest.xml): network-state and Internet permissions, launcher activity and a dormant VPN service boundary. No default traffic activation.
 - [Android CI](../.github/workflows/android.yml) builds JVM tests/lint/debug APK. Neither an APK nor CI results establish selected-app connectivity.
 
-## Under review in Draft PR #7 (`DRAFT PR`, not default-branch code)
+## Merged foundation in PR #7 (`MAIN`)
 
-The feature PR adds a dormant `SelectedAppVpnService` boundary, `RestrictedTun*` ownership/lifecycle/pump, per-packet ingress and DNS/TCP primitives, verified TLS and scoped HTTP CONNECT clients, diagnostic probes and a **loopback-only** Python reference gateway. They have isolated gateway/Android CI coverage, but a real device's selected-app HTTPS response is **NOT RUN**. No home-server deployment or general Internet relay is in use.
+The merged foundation adds a dormant `SelectedAppVpnService` boundary, `RestrictedTun*` ownership/lifecycle/pump, per-packet ingress and DNS/TCP primitives, verified TLS and scoped HTTP CONNECT clients, diagnostic probes and a **loopback-only** Python reference gateway. They have isolated gateway/Android CI coverage, but a real device's selected-app HTTPS response is **NOT RUN**. No home-server deployment or general Internet relay is in use.
 
-This is the intended future high-level path **only after consent and A1 proof**:
+The combined PR #20 (including #22) adds an unmerged **debug-only opt-in activation path** reuses that
+restricted worker, only after a recent approved authenticated HTTPS diagnostic,
+independent OS VPN permission and explicit second consent. A one-use opaque
+Intent handle retrieves app/config/token from an in-process registry; credentials
+never enter Intent extras. The service revalidates app signature/UID, visible
+other VPNs and the underlying network before foreground promotion and TUN
+creation. Only virtual DNS and one approved public HTTPS IP are routed for the
+selected app, the owner has a roughly two-minute runtime ceiling, and unknown,
+restarted or non-debug service starts shut down. Real Android use remains
+**NOT RUN**. No remote node, general-purpose VPN, or signed release is
+authorized by the debug code.
+
+This is the intended narrow test path **subject to physical A1 proof**:
 
 ```text
 User / Android UI  -- explicit app + network + fallback choice -->  Scoped Android VPN controller
@@ -57,7 +69,7 @@ Avoid a universal packet/plugin interface until an actual accepted feature requi
 
 A failed prerequisite returns a visible failure without starting capture. Revoke, underlying network loss, app uninstall/identity change, socket-protection failure and process restarts must stop the owned session. Do not revive a TUN worker after its cancellation without a new explicit, validated transition. The path's deadline must cover sequential authorization steps; timeouts do not prove a hard interruption of a blocking OS call.
 
-**Important Android risk:** a claimed strict/block mode cannot promise zero-leak behavior if the VPN process crashes and the operating system routes outside the tunnel. It needs a real-device-supported Android lockdown/always-on policy, OS/version matrix and explicit disclosure. Current Draft PR #7 deliberately disables always-on eligibility. Treat strict as **design-only / unavailable for public claim** until OS behavior is independently proven. Daily direct fallback also must respect the explicitly chosen per-app scope and any external VPN.
+**Important Android risk:** a claimed strict/block mode cannot promise zero-leak behavior if the VPN process crashes and the operating system routes outside the tunnel. It needs a real-device-supported Android lockdown/always-on policy, OS/version matrix and explicit disclosure. The merged PR #7 deliberately disables always-on eligibility. Treat strict as **design-only / unavailable for public claim** until OS behavior is independently proven. Daily direct fallback also must respect the explicitly chosen per-app scope and any external VPN.
 
 ## Network and server protocol evolution
 
