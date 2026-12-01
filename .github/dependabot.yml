@@ -15,8 +15,12 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
     groups:
+      # CodeQL init/analyze share a versioned configuration; update together.
+      codeql-actions:
+        patterns: ["github/codeql-action*"]
       github-actions-minor-patch:
         patterns: ["*"]
+        exclude-patterns: ["github/codeql-action*"]
         update-types: ["minor", "patch"]
   # A proposal is not approval: Android Gradle/AGP/Kotlin compatibility must
   # still pass Android CI and security analysis before merge.
