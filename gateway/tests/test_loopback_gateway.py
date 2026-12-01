@@ -48,8 +48,10 @@ class GatewayTests(unittest.TestCase):
 
     def with_tls_gateway(self, request, on_dial):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(self.cert, self.key)
         client_context = ssl.create_default_context(cafile=self.cert)
+        client_context.minimum_version = ssl.TLSVersion.TLSv1_2
         failures = []
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
@@ -73,6 +75,7 @@ class GatewayTests(unittest.TestCase):
                 raw.settimeout(3)
                 raw.connect(listener.getsockname())
                 with client_context.wrap_socket(raw, server_hostname="gateway.example") as tls:
+                    self.assertIn(tls.version(), ("TLSv1.2", "TLSv1.3"))
                     tls.settimeout(3)
                     tls.sendall(request)
                     response = bytearray()
@@ -115,8 +118,10 @@ class GatewayTests(unittest.TestCase):
     def test_real_https_response_through_independently_verified_nested_tls(self):
         """A real TLS origin replies through the authenticated gateway; no Internet/VPN."""
         origin_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        origin_context.minimum_version = ssl.TLSVersion.TLSv1_2
         origin_context.load_cert_chain(self.origin_cert, self.origin_key)
         client_context = ssl.create_default_context(cafile=self.origin_cert)
+        client_context.minimum_version = ssl.TLSVersion.TLSv1_2
         failures = []
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
