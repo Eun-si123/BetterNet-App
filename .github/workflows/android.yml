@@ -82,6 +82,10 @@ jobs:
           done
           echo "::error::Android command-line SDK tools are missing"
           exit 1
+      - name: Verify isolated loopback gateway
+        run: python3 -m unittest discover -s gateway/tests -v
+      - name: Verify isolated Linux netem gateway regression
+        run: sudo -n bash scripts/verify-loopback-netem.sh
       # Keep task outputs separate from the dependency cache: the latter's
       # immutable key is based on build files, not changing source inputs.
       - name: Restore trusted compile-only Gradle task outputs
@@ -119,6 +123,8 @@ jobs:
             : > "$build_log"
           done
           exit 1
+      - name: Verify merged VPN manifest is not eligible for always-on
+        run: python3 scripts/verify-vpn-manifest.py app/build/intermediates
       - name: Validate Gradle dependency SHA-256 policy
         run: |
           python3 -m unittest scripts.test_check_gradle_dependency_verification -v
