@@ -17,6 +17,31 @@ from loopback_gateway import GatewayConfig, authorize, handle_client, read_reque
 TOKEN = "TestOnlyOpaqueToken0123456789"
 
 
+class SocketLikeTls:
+    """The socket surface relay() uses, without TLS framing, for byte-level tests."""
+
+    def __init__(self, sock):
+        self.sock = sock
+
+    def fileno(self):
+        return self.sock.fileno()
+
+    def pending(self):
+        return 0
+
+    def settimeout(self, timeout):
+        self.sock.settimeout(timeout)
+
+    def recv(self, size):
+        return self.sock.recv(size)
+
+    def send(self, data):
+        return self.sock.send(data)
+
+    def shutdown(self, how):
+        return self.sock.shutdown(how)
+
+
 class GatewayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -45,6 +70,27 @@ class GatewayTests(unittest.TestCase):
     def request(self, authority="127.0.0.1:443", token=TOKEN):
         return (f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n"
                 f"Proxy-Authorization: Bearer {token}\r\n\r\n").encode("ascii")
+
+    def small_buffer_pairs(self):
+        """Socket pairs with tiny kernel buffers so a paused peer really blocks sends."""
+        gateway_client, client = socket.socketpair()
+        gateway_upstream, origin = socket.socketpair()
+        for sock in (gateway_client, client, gateway_upstream, origin):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        return gateway_client, client, gateway_upstream, origin
+
+    def start_relay(self, gateway_client, gateway_upstream, failures):
+        def serve():
+            try:
+                with gateway_client, gateway_upstream:
+                    relay(SocketLikeTls(gateway_client), gateway_upstream)
+            except Exception as error:
+                failures.append(error)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        return thread
 
     def with_tls_gateway(self, request, on_dial):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -188,20 +234,6 @@ class GatewayTests(unittest.TestCase):
         gateway_upstream, origin = socket.socketpair()
         failures = []
 
-        class SocketLikeTls:
-            def __init__(self, sock):
-                self.sock = sock
-            def fileno(self):
-                return self.sock.fileno()
-            def pending(self):
-                return 0
-            def settimeout(self, timeout):
-                self.sock.settimeout(timeout)
-            def recv(self, size):
-                return self.sock.recv(size)
-            def sendall(self, data):
-                return self.sock.sendall(data)
-
         def serve_origin():
             try:
                 with origin:
@@ -246,6 +278,176 @@ class GatewayTests(unittest.TestCase):
         self.assertFalse(origin_thread.is_alive())
         self.assertFalse(relay_thread.is_alive())
         self.assertEqual([], failures)
+
+    def test_paused_origin_reader_receives_every_byte(self):
+        """A peer that pauses longer than one send tick must not truncate the tunnel."""
+        payload = bytes(range(256)) * 800  # 204,800 bytes, well inside the 2 MiB budget
+        gateway_client, client, gateway_upstream, origin = self.small_buffer_pairs()
+        failures = []
+        received = bytearray()
+
+        def serve_origin():
+            try:
+                with origin:
+                    time.sleep(0.6)  # Outlasts a single relay send timeout.
+                    origin.settimeout(8)
+                    while len(received) < len(payload):
+                        part = origin.recv(8192)
+                        if not part:
+                            break
+                        received.extend(part)
+            except Exception as error:
+                failures.append(error)
+
+        def send_request():
+            try:
+                with client:
+                    client.sendall(payload)
+            except Exception as error:
+                failures.append(error)
+
+        relay_thread = self.start_relay(gateway_client, gateway_upstream, failures)
+        origin_thread = threading.Thread(target=serve_origin, daemon=True)
+        sender_thread = threading.Thread(target=send_request, daemon=True)
+        origin_thread.start()
+        sender_thread.start()
+        try:
+            for thread in (relay_thread, origin_thread, sender_thread):
+                thread.join(10)
+                self.assertFalse(thread.is_alive(), "Tunnel stalled on a temporary send timeout")
+        finally:
+            origin.close()
+            client.close()
+        self.assertEqual([], failures)
+        self.assertTrue(payload == bytes(received), "Delivered bytes differ from the sent payload")
+
+    def test_half_close_flushes_staged_request_before_origin_eof(self):
+        """Request bytes still staged for a slow origin arrive before it sees EOF."""
+        payload = b"request" * 20000  # 140,000 bytes
+        gateway_client, client, gateway_upstream, origin = self.small_buffer_pairs()
+        failures = []
+        received = bytearray()
+        reply = bytearray()
+
+        def serve_origin():
+            try:
+                with origin:
+                    time.sleep(0.6)
+                    origin.settimeout(8)
+                    while True:
+                        part = origin.recv(8192)
+                        if not part:
+                            break
+                        received.extend(part)
+                    origin.sendall(b"done")
+            except Exception as error:
+                failures.append(error)
+
+        def send_request():
+            try:
+                with client:
+                    client.sendall(payload)
+                    client.shutdown(socket.SHUT_WR)
+                    client.settimeout(8)
+                    while not reply.endswith(b"done"):
+                        part = client.recv(64)
+                        if not part:
+                            break
+                        reply.extend(part)
+            except Exception as error:
+                failures.append(error)
+
+        relay_thread = self.start_relay(gateway_client, gateway_upstream, failures)
+        origin_thread = threading.Thread(target=serve_origin, daemon=True)
+        sender_thread = threading.Thread(target=send_request, daemon=True)
+        origin_thread.start()
+        sender_thread.start()
+        try:
+            for thread in (relay_thread, origin_thread, sender_thread):
+                thread.join(10)
+                self.assertFalse(thread.is_alive(), "Tunnel stalled on a temporary send timeout")
+        finally:
+            origin.close()
+            client.close()
+        self.assertEqual([], failures)
+        self.assertTrue(payload == bytes(received),
+                        "Request bytes were truncated at the client half-close")
+        self.assertEqual(b"done", bytes(reply))
+
+    def test_stalled_origin_ends_at_the_session_deadline(self):
+        """A peer that never reads is bounded by the session deadline, not an exception."""
+        gateway_client, client, gateway_upstream, origin = self.small_buffer_pairs()
+        failures = []
+
+        def send_request():
+            try:
+                with client:
+                    client.sendall(b"x" * 400000)
+            except OSError:
+                pass  # The relay ends the stalled session and the peer sees the close.
+
+        started = time.monotonic()
+        sender_thread = threading.Thread(target=send_request, daemon=True)
+        sender_thread.start()
+        with patch("loopback_gateway.MAX_SESSION_SECONDS", 0.5):
+            relay_thread = self.start_relay(gateway_client, gateway_upstream, failures)
+            relay_thread.join(10)
+        elapsed = time.monotonic() - started
+        try:
+            self.assertFalse(relay_thread.is_alive(), "Stalled tunnel ignored its session deadline")
+            self.assertEqual([], failures)
+            self.assertLess(elapsed, 5)
+        finally:
+            origin.close()
+            client.close()
+            sender_thread.join(5)
+
+    def test_byte_budget_stops_the_tunnel_before_the_limit(self):
+        """The per-direction byte budget ends the tunnel without over-delivering."""
+        payload = b"x" * 20000
+        gateway_client, client, gateway_upstream, origin = self.small_buffer_pairs()
+        failures = []
+        received = bytearray()
+
+        def serve_origin():
+            try:
+                with origin:
+                    origin.settimeout(8)
+                    while True:
+                        part = origin.recv(8192)
+                        if not part:
+                            break
+                        received.extend(part)
+            except Exception as error:
+                failures.append(error)
+
+        def send_request():
+            try:
+                with client:
+                    client.sendall(payload)
+            except OSError:
+                pass  # The relay ends the session at the byte budget.
+
+        origin_thread = threading.Thread(target=serve_origin, daemon=True)
+        sender_thread = threading.Thread(target=send_request, daemon=True)
+        origin_thread.start()
+        sender_thread.start()
+        with patch("loopback_gateway.MAX_BYTES_PER_DIRECTION", 5000):
+            relay_thread = self.start_relay(gateway_client, gateway_upstream, failures)
+            relay_thread.join(10)
+        try:
+            self.assertFalse(relay_thread.is_alive())
+            self.assertEqual([], failures)
+            # Closing a socket pair discards bytes its peer has not read yet, so
+            # only the upper bound and the payload prefix are deterministic here;
+            # full delivery is covered by the paused-reader and half-close tests.
+            self.assertLessEqual(len(received), 5000)
+            self.assertTrue(payload.startswith(bytes(received)), "Budgeted bytes were altered")
+        finally:
+            origin.close()
+            client.close()
+            sender_thread.join(5)
+            origin_thread.join(5)
 
     def test_bad_token_never_dials(self):
         def forbidden(*args, **kwargs):
