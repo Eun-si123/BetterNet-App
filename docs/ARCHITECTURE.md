@@ -1,19 +1,20 @@
 # Architecture and technical boundaries
 
-**Design review document, 2026-11-08.** Separate what actually exists on `main`, code in the [open implementation Draft PR #7](https://github.com/Eun-si123/BetterNet-App/pull/7), and proposed future interfaces. Do not read a diagram as an active Android service.
+**Design review document, 2026-11-08; branch and merge state rechecked 2026-12-09.** Separate what actually exists on `main` — including the dormant A1 code merged from [PR #7](https://github.com/Eun-si123/BetterNet-App/pull/7) — what remains under review in [open PR #20](https://github.com/Eun-si123/BetterNet-App/pull/20), and proposed future interfaces. Do not read a diagram as an active Android service.
 
 ## Existing Android default branch (`MAIN`)
 
-- [`MainActivity.kt`](../app/src/main/java/io/betternet/next/MainActivity.kt): local network-state display and app-choice UI; no production traffic forwarding.
+- [`MainActivity.kt`](../app/src/main/java/io/betternet/next/MainActivity.kt): local network-state display, test-app selection, read-only VPN readiness, an explicitly confirmed gateway TLS readiness probe and one authenticated CONNECT diagnostic; no production traffic forwarding, no VPN start and no service start.
 - [`AppChoice.kt`](../app/src/main/java/io/betternet/next/AppChoice.kt), [`VpnReadiness.kt`](../app/src/main/java/io/betternet/next/VpnReadiness.kt), [`ConnectionState.kt`](../app/src/main/java/io/betternet/next/ConnectionState.kt): local selection, readonly readiness and status primitives.
-- [`AndroidManifest.xml`](../app/src/main/AndroidManifest.xml): network-state permission and launcher activity; does **not** declare an active VPN service in this default-branch revision.
-- [Android CI](../.github/workflows/android.yml) builds JVM tests/lint/debug APK. Neither an APK nor CI results establish selected-app connectivity.
+- [`AndroidManifest.xml`](../app/src/main/AndroidManifest.xml): `ACCESS_NETWORK_STATE`, plus `INTERNET` for a future consented gateway dial and `FOREGROUND_SERVICE`/`FOREGROUND_SERVICE_SYSTEM_EXEMPTED` for future foreground ownership of the restricted test path, and the dormant `.SelectedAppVpnService` (`BIND_VPN_SERVICE`, `foregroundServiceType="systemExempted"`, `SUPPORTS_ALWAYS_ON=false`). A declaration starts nothing: it initiates no VPN consent, TUN, capture or network request.
+- Dormant A1 components, merged from PR #7 and already in the default branch: the fail-closed `SelectedAppVpnService` builder/activation boundary, `RestrictedTun*` ownership/lifecycle/pump/session, per-packet ingress and DNS/TCP primitives, verified gateway TLS and scoped HTTP CONNECT clients, diagnostic probes, and the **loopback-only** Python reference gateway in [`gateway/`](../gateway/loopback_gateway.py) with its tests. No code starts the service or invokes activation, so they forward nothing; `MAIN` status does not imply a device pass.
+- [Android CI](../.github/workflows/android.yml): JVM tests, Lint and debug APK with SHA/artifact checksums, plus the isolated loopback gateway tests, the Linux netem regression and the merged-manifest always-on audit. Neither an APK nor a CI pass establishes selected-app connectivity.
 
-## Under review in Draft PR #7 (`DRAFT PR`, not default-branch code)
+## Reviewed in open PR #20 (`DRAFT PR`, not default-branch code)
 
-The feature PR adds a dormant `SelectedAppVpnService` boundary, `RestrictedTun*` ownership/lifecycle/pump, per-packet ingress and DNS/TCP primitives, verified TLS and scoped HTTP CONNECT clients, diagnostic probes and a **loopback-only** Python reference gateway. They have isolated gateway/Android CI coverage, but a real device's selected-app HTTPS response is **NOT RUN**. No home-server deployment or general Internet relay is in use.
+[PR #20](https://github.com/Eun-si123/BetterNet-App/pull/20), which absorbed #22 and the TCP fix from #19, proposes a debug-only, explicit one-use activation handoff after an approved HTTPS probe: scoped DNS/HTTPS host routes, notification Stop, an independent 120s watchdog, an 8 MiB combined TUN budget and a local opt-in diagnostic event preview. Release builds refuse activation. It is not part of the default-branch APK, and a real device's selected-app HTTPS response is **NOT RUN**. No home-server deployment or general Internet relay is in use.
 
-This is the intended future high-level path **only after consent and A1 proof**:
+## Intended high-level path — after consent and A1 proof
 
 ```text
 User / Android UI  -- explicit app + network + fallback choice -->  Scoped Android VPN controller
@@ -57,7 +58,7 @@ Avoid a universal packet/plugin interface until an actual accepted feature requi
 
 A failed prerequisite returns a visible failure without starting capture. Revoke, underlying network loss, app uninstall/identity change, socket-protection failure and process restarts must stop the owned session. Do not revive a TUN worker after its cancellation without a new explicit, validated transition. The path's deadline must cover sequential authorization steps; timeouts do not prove a hard interruption of a blocking OS call.
 
-**Important Android risk:** a claimed strict/block mode cannot promise zero-leak behavior if the VPN process crashes and the operating system routes outside the tunnel. It needs a real-device-supported Android lockdown/always-on policy, OS/version matrix and explicit disclosure. Current Draft PR #7 deliberately disables always-on eligibility. Treat strict as **design-only / unavailable for public claim** until OS behavior is independently proven. Daily direct fallback also must respect the explicitly chosen per-app scope and any external VPN.
+**Important Android risk:** a claimed strict/block mode cannot promise zero-leak behavior if the VPN process crashes and the operating system routes outside the tunnel. It needs a real-device-supported Android lockdown/always-on policy, OS/version matrix and explicit disclosure. The dormant `SelectedAppVpnService` on `main` deliberately sets `SUPPORTS_ALWAYS_ON` to `false`. Treat strict as **design-only / unavailable for public claim** until OS behavior is independently proven. Daily direct fallback also must respect the explicitly chosen per-app scope and any external VPN.
 
 ## Network and server protocol evolution
 

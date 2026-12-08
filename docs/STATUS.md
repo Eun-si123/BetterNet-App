@@ -1,20 +1,21 @@
 # BetterNet App — verified implementation snapshot
 
-**As of:** 2026-12-02 (KST). This is a dated evidence ledger, **not** a live
-dashboard. GitHub branch heads, Actions and physical device evidence take
-precedence over this snapshot.
+**As of:** 2026-12-09 (KST); A1 branch and merge state were rechecked against
+GitHub on that date. This is a dated evidence ledger, **not** a live dashboard.
+GitHub branch heads, Actions and physical device evidence take precedence over
+this snapshot.
 
 ## Branch separation and source truth
 
 | Location | State | Verified limitations |
 | --- | --- | --- |
-| Public main at 9775f8e | Pre-alpha baseline | Does not include A1 experimental VPN; Android CI, CodeQL and Gitleaks PASS; no release |
-| [A1 implementation Draft #7](https://github.com/Eun-si123/BetterNet-App/pull/7) at 4637073 | Unmerged | Restricted gateway and TUN components; not device-proven |
-| [Explicit debug start Draft #20](https://github.com/Eun-si123/BetterNet-App/pull/20) at 82d1277 | Stacked on #7 | Consent-based, memory-only, one-use test start; no device proof |
-| [A1 stability Draft #22](https://github.com/Eun-si123/BetterNet-App/pull/22) | Stacked on #20 | Network pin, dual-stack TCP, browser DNS, 120s/8 MiB limits, and opt-in local event diagnostics; at abece748: 357 local JVM PASS and exact-head hosted Android CI PASS; device NOT RUN |
-| [TCP-focused Draft #19](https://github.com/Eun-si123/BetterNet-App/pull/19) | Its fix is integrated into #22 | Preserve as focused review; do not separately double-merge |
+| Public main at afcb924 (2026-12-02 KST) | Pre-alpha baseline plus dormant A1 code | A1 VPN/TUN/TLS/CONNECT/DNS-TCP components and the loopback-only gateway are in the default branch but inert; Android CI, CodeQL and Gitleaks PASS; no release |
+| [A1 implementation #7](https://github.com/Eun-si123/BetterNet-App/pull/7) | Merged into main, squashed as afcb924 (2026-12-02 KST) | Restricted gateway, TUN, TLS/CONNECT and DNS/TCP components are `MAIN` but dormant; not device-proven |
+| [Explicit debug start #20](https://github.com/Eun-si123/BetterNet-App/pull/20) | Open, retargeted at main; absorbed #22 and #19's TCP fix | Debug-only, consent-based one-use test start, 120s watchdog, 8 MiB TUN budget and local event preview; no device proof |
+| [A1 stability #22](https://github.com/Eun-si123/BetterNet-App/pull/22) | Merged into #20 | Network pin, dual-stack TCP, browser DNS, 120s/8 MiB limits, and opt-in local event diagnostics; at abece748: 357 local JVM PASS and exact-head hosted Android CI PASS; device NOT RUN |
+| [TCP-focused #19](https://github.com/Eun-si123/BetterNet-App/pull/19) | Closed; its fix is integrated into #22 | Historical focused review; do not separately double-merge |
 
-These pending PRs are **not** on main and are **not** releases. The exact
+Only #20 remains pending. It is **not** on main and is **not** a release. The exact
 latest SHA and GitHub CI must be rechecked before claiming any new pass.
 
 ## Milestone acceptance ledger
@@ -45,9 +46,9 @@ no real HTTPS browser traffic, and no unrelated-app isolation proof.**
 All these results remain local fixture or static/build evidence. A passing
 GitHub Actions run would not establish A1 DEVICE PASS.
 
-## Optional A1 debug event evidence (unmerged review)
+## Optional A1 debug event evidence (open PR #20 review)
 
-A1 Draft #22 now also proposes a process-only 64-code event journal with
+Open PR #20 (with #22 merged in) also proposes a process-only 64-code event journal with
 manual View, Copy and Clear controls in **debug builds**. Every entry is an
 enum code and approximate relative seconds, not a token, endpoint, app name
 or packet. Nothing is automatically sent, saved or copied. The user can
@@ -57,7 +58,7 @@ real browser/tunnel lifecycle.
 
 ## Read-only test-phone preflight
 
-From the PR #22 checkout (not yet on main), on Windows or Linux with Python and Android platform-tools:
+From the PR #20 checkout (not yet on main), on Windows or Linux with Python and Android platform-tools:
 
     python scripts/a1_android_preflight.py
 
@@ -80,6 +81,6 @@ successful parser/localhost unit test.
 
 ## Integration and governance
 
-At main 9775f8e, PR #7 and #18 had merge conflicts; #20 and #22 depend on #7, and #19 is already incorporated in #22. Main was initially unprotected; owner-selected policy A is now active in [ruleset 28496507](https://github.com/Eun-si123/BetterNet-App/rules/28496507), with PRs, required up-to-date CI/security checks, no external review requirement, no bypass actors, no force-push/deletion. PR #49 was merged normally under the ruleset. Issue #29 records nine remaining build-tool advisories as of 2026-11-25; the 2026-12-02 API check returned eight (1 critical, 3 high, 4 medium). No physical device or active VPN result is inferred from these records.
+Before the A1 integration at main 9775f8e, PR #7 and #18 had merge conflicts; both are now merged (#18 as 44a3fd1, #7 squashed as afcb924), #20 is now based on main, #22 is merged into it, and #19's TCP fix is in #22. Main was initially unprotected; owner-selected policy A is now active in [ruleset 28496507](https://github.com/Eun-si123/BetterNet-App/rules/28496507), with PRs, required up-to-date CI/security checks, no external review requirement, no bypass actors, no force-push/deletion. PR #49 was merged normally under the ruleset. Issue #29 records nine remaining build-tool advisories as of 2026-11-25; the 2026-12-02 API check returned eight (1 critical, 3 high, 4 medium). No physical device or active VPN result is inferred from these records.
 
-Owner decision (2026-12-02): separate A1 test server, handset undecided; no deployment or device activation authorized by this choice. PR #7/#20/#22 conflicts were resolved; latest hosted checks passed on 821c9ac / 4e4bb28 / ad1574db before the #49 main merge. Revalidate on the new combined source before any integration. Mini-PC local Android 357/357 JVM, lint, debug APK, manifest and APK secret checks passed; 52 script tests and 9 gateway tests passed. Physical A1 remains NOT RUN.
+Owner decision (2026-12-02): separate A1 test server, handset undecided; no deployment or device activation authorized by this choice. PR #7/#20/#22 conflicts were resolved and #7 plus #22 merged; latest hosted checks passed on 821c9ac / 4e4bb28 / ad1574db before the #49 main merge. #20 remains open on main; revalidate on the current combined source before any integration. Mini-PC local Android 357/357 JVM, lint, debug APK, manifest and APK secret checks passed; 52 script tests and 9 gateway tests passed. Physical A1 remains NOT RUN.
