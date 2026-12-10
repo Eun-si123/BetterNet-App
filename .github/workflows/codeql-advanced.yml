@@ -31,7 +31,14 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
-        run: python3 scripts/ci_changed_files.py
+        run: |
+          # Required branch contexts include all three real Analyze jobs and CodeQL.
+          # Skipping the matrix on PRs leaves those contexts pending indefinitely.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo 'heavy=true' >> "$GITHUB_OUTPUT"
+          else
+            python3 scripts/ci_changed_files.py
+          fi
   analyze:
     needs: change-scope
     if: needs.change-scope.outputs.heavy == 'true'
