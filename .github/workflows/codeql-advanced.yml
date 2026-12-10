@@ -92,7 +92,7 @@ jobs:
           echo 'Android SDK command-line tools were not found' >&2
           exit 1
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@776237d428f23fefc3d9e0fe1962921cbcd53e17 # v4
+        uses: github/codeql-action/init@85fbd84f16fa50e45d9220231f4d97196476e3bf # v4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -103,7 +103,7 @@ jobs:
           set -euo pipefail
           ./gradlew --no-daemon --max-workers=2 :app:assembleDebug
       - name: Analyze source and upload security results
-        uses: github/codeql-action/analyze@776237d428f23fefc3d9e0fe1962921cbcd53e17 # v4
+        uses: github/codeql-action/analyze@85fbd84f16fa50e45d9220231f4d97196476e3bf # v4
         with:
           category: '/language:${{ matrix.language }}'
 
