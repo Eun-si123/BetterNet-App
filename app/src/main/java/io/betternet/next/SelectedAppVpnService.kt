@@ -1,6 +1,7 @@
 package io.betternet.next
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +9,8 @@ import android.app.PendingIntent
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -28,17 +31,44 @@ import java.net.Socket
 import javax.net.ssl.SSLSocket
 
 /**
- * A deliberately inactive A1 boundary. No code starts this service, asks for
- * consent, establishes a TUN, or forwards packets until a safe gateway exists.
+ * Debug-only, explicit and bounded restricted A1 activation. Production builds
+ * must still refuse all start commands. This is a test path, not a VPN product
+ * or evidence of selected-app Internet success.
  */
 class SelectedAppVpnService : VpnService() {
     private companion object { const val ACTION_STOP_RESTRICTED_TEST = "io.betternet.next.STOP_RESTRICTED_TEST" }
     private val tunLifecycle = RestrictedTunLifecycle()
+    private val debugDeadlineHandler = Handler(Looper.getMainLooper())
+    private val debugStopWatchdog = RestrictedDebugStopWatchdog(
+        schedule = { task, delay -> debugDeadlineHandler.postDelayed(task, delay) },
+        unschedule = { task -> debugDeadlineHandler.removeCallbacks(task) },
+        requestStop = {
+            recordDebugEvent(RestrictedDebugEvent.TIME_LIMIT_REACHED)
+            try {
+                stopRestrictedServiceFailClosed(
+                    cancel = { tunLifecycle.cancel() },
+                    stop = { stopSelf(); Unit },
+                )
+            } catch (_: Exception) {
+                // No credential, destination or selected package enters logs.
+                android.util.Log.w("BetterNet", "Restricted debug timeout cleanup failed")
+            }
+        },
+    )
+
+    private fun recordDebugEvent(event: RestrictedDebugEvent) {
+        RestrictedDebugEvents.record(
+            applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0, event,
+        )
+    }
 
     override fun onRevoke() {
+        recordDebugEvent(RestrictedDebugEvent.VPN_REVOKED)
         // Even if closing the TUN descriptor fails, Android's revocation
         // callback must still run; otherwise the service can remain alive.
         try {
+            RestrictedDebugActivationRegistry.handoff.clear()
+            debugStopWatchdog.cancel()
             tunLifecycle.cancel()
         } finally {
             // Revocation may occur before a worker was started. Never leave
@@ -48,7 +78,10 @@ class SelectedAppVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        recordDebugEvent(RestrictedDebugEvent.SERVICE_DESTROYED)
         try {
+            RestrictedDebugActivationRegistry.handoff.clear()
+            debugStopWatchdog.cancel()
             tunLifecycle.cancel()
         } finally {
             super.onDestroy()
@@ -110,12 +143,10 @@ class SelectedAppVpnService : VpnService() {
     }
 
     /**
-     * Dormant activation boundary, deliberately NOT called by the Activity or
-     * onStartCommand. A future user-confirmed service start may invoke this only
-     * after explicit OS consent and foreground-service/lifecycle review.
-     * No background, implicit, or whole-device activation path is provided.
-     * A worker returned here still needs a background owner to monitor failure,
-     * stop/join on shutdown, and handle Android network/permission changes.
+     * Explicit debug-only activation boundary. The caller must consume the
+     * memory-only handoff, verify the OS VPN grant, pinned app and non-VPN
+     * underlying Network before foreground promotion and TUN establishment.
+     * The worker is strictly time-bounded; there is no always-on/implicit start.
      */
     internal fun activateExplicitRestrictedTestTun(
         ticket: RestrictedActivationTicket,
@@ -131,9 +162,8 @@ class SelectedAppVpnService : VpnService() {
         val prepared = prepareDormantRestrictedTestActivation(
             manager, underlyingNetwork, selectedApp, configuration, timeoutMs,
         )
-        // A future explicit service start must promote before establishing
-        // a TUN, and remove the notification if activation fails. This method
-        // remains unreachable from onStartCommand and the Activity.
+        // Promotion precedes TUN establishment. A failure tears down both
+        // worker/descriptor and foreground notification without fallback.
         return withRestrictedForegroundOwnership(
             revalidate = {
                 requireFreshRestrictedTestPrerequisites(manager, underlyingNetwork, selectedApp)
@@ -216,6 +246,13 @@ class SelectedAppVpnService : VpnService() {
         // Neither a cached permission result nor an existing builder can
         // resurrect a cancelled service owner.
         tunLifecycle.requireNotCancelled()
+        // Pre-activation only: once our own TUN is established, the default
+        // Network may legitimately become the VPN. Never silently activate
+        // on cellular when the user verified the gateway on Wi-Fi (or vice
+        // versa) while the one-use service handoff was queued.
+        requireApprovedRestrictedNetworkHandle(
+            underlyingNetwork.networkHandle, manager.activeNetwork?.networkHandle ?: 0L
+        )
         val pkg = requireSelectedPackage(selectedApp?.packageName, packageName)
         requirePinnedSelectedApp(selectedApp, packageName,
             readInstalledAppIdentity(packageManager, pkg))
@@ -243,12 +280,14 @@ class SelectedAppVpnService : VpnService() {
     internal fun ownEstablishedRestrictedTestTun(
         descriptor: ParcelFileDescriptor,
         dispatcher: RestrictedTestTunDispatcher,
+        maxTunBytes: Long = Long.MAX_VALUE,
     ): RestrictedTunSession = RestrictedTunSession(
         dispatcher,
         FileInputStream(descriptor.fileDescriptor),
         FileOutputStream(descriptor.fileDescriptor),
         closeDescriptor = { descriptor.close() },
         waitForReadable = { pollRestrictedTunReadable(descriptor) },
+        maxTunBytes = maxTunBytes,
     )
 
     /**
@@ -264,15 +303,27 @@ class SelectedAppVpnService : VpnService() {
         selectedApp: AppChoice?,
     ): RestrictedTunWorker = tunLifecycle.adopt(RestrictedTunWorker(
         RestrictedTunPump(
-            ownEstablishedRestrictedTestTun(descriptor, dispatcher),
+            ownEstablishedRestrictedTestTun(
+                descriptor, dispatcher, RESTRICTED_DEBUG_MAX_TUN_BYTES
+            ),
             revalidate = {
                 // The established VPN itself is now visible in allNetworks,
                 // so do NOT reuse the pre-activation other-VPN rejection here.
                 requireActiveRestrictedTestPrerequisites(manager, underlyingNetwork, selectedApp)
             },
             nowMillis = SystemClock::elapsedRealtime,
+            maxRunMillis = RESTRICTED_DEBUG_MAX_RUNTIME_MS,
+            // An independent main-looper watchdog cancels even when the
+            // pump is waiting inside an OS callback rather than iterating.
         ),
-        onTerminated = {
+        onTerminated = { error ->
+            recordDebugEvent(
+                when (error) {
+                    null -> RestrictedDebugEvent.WORKER_TERMINATED
+                    is RestrictedTunByteBudgetExceeded -> RestrictedDebugEvent.TUN_BUDGET_EXCEEDED
+                    else -> RestrictedDebugEvent.WORKER_FAILED
+                }
+            )
             // Even an unexpected pump failure must not leave a future
             // foreground service running without an owned TUN. The callback
             // runs after owner-thread cleanup and never joins its own thread.
@@ -296,10 +347,11 @@ class SelectedAppVpnService : VpnService() {
         manager: ConnectivityManager, network: Network, hostname: String,
         port: Int, timeoutMs: Int,
     ): SSLSocket {
-        return onUnderlyingNetworkGateway(manager, network, hostname, port, timeoutMs) { address, remaining ->
+        return onUnderlyingNetworkGateway(manager, network, hostname, port, timeoutMs) { address, remaining, tcpBudget ->
             connectVerifiedGatewayTls(
                 address, hostname, remaining, { socket -> protect(socket) },
                 bind = { socket -> network.bindSocket(socket) },
+                tcpConnectBudgetMs = tcpBudget,
             )
         }
     }
@@ -314,11 +366,12 @@ class SelectedAppVpnService : VpnService() {
     ): SSLSocket {
         return onUnderlyingNetworkGateway(
             manager, network, gatewayName, gatewayPort, timeoutMs
-        ) { address, remaining ->
+        ) { address, remaining, tcpBudget ->
             connectAuthenticatedTestTunnel(
                 address, gatewayName, remaining, { socket -> protect(socket) },
                 destinationHost, destinationPort, bearerToken,
                 bind = { socket -> network.bindSocket(socket) },
+                tcpConnectBudgetMs = tcpBudget,
             )
         }
     }
@@ -383,44 +436,77 @@ class SelectedAppVpnService : VpnService() {
 
     private fun <T : Closeable> onUnderlyingNetworkGateway(
         manager: ConnectivityManager, network: Network, hostname: String,
-        port: Int, timeoutMs: Int, dial: (InetSocketAddress, Int) -> T,
+        port: Int, timeoutMs: Int, dial: (InetSocketAddress, Int, Int) -> T,
     ): T {
         requireUnderlyingInternetNetwork(manager, network)
         // Revalidate at each DNS lookup and retry, not just at method entry.
         // Protection and binding remain mandatory in the dial callback.
-        return connectWithGatewayAddressFallback(
+        return connectWithGatewayTcpFallback(
             hostname, port, timeoutMs,
             { host ->
                 requireUnderlyingInternetNetwork(manager, network)
                 network.getAllByName(host)
             },
-            { address, remaining ->
+            { address, remaining, tcpBudget ->
                 // The selected Network may disappear or become a VPN while a
                 // protected TLS/CONNECT dial is blocked. Reject its socket and
                 // close it rather than handing out a stale recursive route.
                 withFreshRestrictedGatewaySocketScope(
                     { requireUnderlyingInternetNetwork(manager, network) },
-                    { dial(address, remaining) },
+                    { dial(address, remaining, tcpBudget) },
                 )
             },
         )
     }
 
-    // STOP is the only supported notification command. Unknown or null
-    // starts (including Android process recreation) also fail closed; none
-    // may establish a TUN or reach the network. Cancellation precedes stop.
+    // Only an exact, in-process, single-use debug handoff may start this VPN.
+    // OS-initiated starts, process recreation, all release builds, and unknown
+    // intents remain fail-closed. No credential is ever in the Intent extras.
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val debugBuild = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val handle = try {
+            if (intent?.action == ACTION_START_RESTRICTED_DEBUG)
+                intent.getStringExtra(EXTRA_RESTRICTED_HANDLE) else null
+        } catch (_: RuntimeException) { null }
+        val session = claimRestrictedDebugSession(
+            intent?.action, handle, debugBuild, RestrictedDebugActivationRegistry.handoff
+        )
+        if (session != null) {
+            try {
+                val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+                val underlying = manager.activeNetwork
+                    ?: throw IllegalStateException("No underlying Internet Network")
+                requireApprovedRestrictedNetworkHandle(
+                    session.approvedNetworkHandle, underlying.networkHandle
+                )
+                // Arm independent cancellation *before* activation starts.
+                // The owner-loop deadline alone cannot interrupt a blocking
+                // Android DNS call; no new session can rearm this watchdog.
+                debugStopWatchdog.arm()
+                // This revalidates Android preparation, selected UID/signers,
+                // other VPN visibility and the selected network, then promotes
+                // foreground before opening any restricted selected-app TUN.
+                activateExplicitRestrictedTestTun(
+                    session.ticket, manager, underlying,
+                    session.app, session.configuration, timeoutMs = 3_000,
+                )
+                recordDebugEvent(RestrictedDebugEvent.START_ACCEPTED)
+                return START_NOT_STICKY
+            } catch (_: Exception) {
+                // No token, selected package, destination or exception is logged.
+                recordDebugEvent(RestrictedDebugEvent.START_REFUSED)
+                debugStopWatchdog.cancel()
+                android.util.Log.w("BetterNet", "Restricted debug activation refused")
+            }
+        }
         try {
             stopRestrictedServiceFailClosed(
                 cancel = { tunLifecycle.cancel() },
-                // Cancellation is global to this service owner. stopSelf(startId)
-                // may refuse to stop when a newer start arrived concurrently,
-                // leaving a cancelled foreground service orphaned.
+                // stopSelf(startId) can lose a race with a newer start. Always
+                // stop the cancelled foreground owner rather than orphan it.
                 stop = { stopSelf(); Unit },
             )
         } catch (_: Exception) {
-            // stopSelf was still requested. Avoid crashing the main thread
-            // if Android already closed the descriptor during revocation.
             android.util.Log.w("BetterNet", "Restricted VPN shutdown cleanup failed")
         }
         return START_NOT_STICKY
@@ -621,30 +707,50 @@ private fun resolveGatewayAddresses(
     return addresses.map { InetSocketAddress(it, port) }
 }
 
-/**
- * One shared timeout across a bounded IPv6/IPv4 address list. Retry only
- * failures explicitly tagged at the TCP connect boundary; never retry a
- * TLS handshake/CONNECT error (even ConnectException), TLS identity failure,
- * failed protection or network binding.
- * The dial callback must close each failed socket before throwing.
+/** Legacy two-argument adapter. Existing callers explicitly retain the old
+ * entire-budget semantics; only consumers that can separate the protected TCP
+ * dial from TLS/CONNECT should opt in to the TCP-only fallback budget.
  */
 internal fun <T> connectWithGatewayAddressFallback(
     hostname: String, port: Int, timeoutMs: Int,
     lookup: (String) -> Array<InetAddress>,
     dial: (InetSocketAddress, Int) -> T,
     nowNanos: () -> Long = System::nanoTime,
+): T = connectWithGatewayTcpFallback(
+    hostname, port, timeoutMs, lookup,
+    { address, totalRemaining, _ -> dial(address, totalRemaining) }, nowNanos
+)
+
+/**
+ * Bounded dual-stack attempts with a separate TCP-only per-address timeout.
+ * Retry only failures tagged at the TCP connect boundary, never TLS identity,
+ * authenticated CONNECT, failed protection, or network binding. The caller
+ * closes failed sockets before returning. All attempts share a single absolute
+ * transaction deadline; a TCP-only cap never resets TLS or CONNECT deadlines.
+ */
+internal fun <T> connectWithGatewayTcpFallback(
+    hostname: String, port: Int, timeoutMs: Int,
+    lookup: (String) -> Array<InetAddress>,
+    dial: (InetSocketAddress, Int, Int) -> T,
+    nowNanos: () -> Long = System::nanoTime,
 ): T {
     require(timeoutMs in 1..10_000) { "Gateway timeout must be bounded" }
     val deadline = nowNanos() + timeoutMs * 1_000_000L
     val addresses = resolveGatewayAddresses(hostname, port, lookup)
     var lastFailure: IOException? = null
-    for (address in addresses) {
+    for ((index, address) in addresses.withIndex()) {
         val remaining = deadline - nowNanos()
         if (remaining <= 0L) break
         val attemptTimeout = ((remaining / 1_000_000L) +
             if (remaining % 1_000_000L == 0L) 0L else 1L).coerceIn(1L, 10_000L).toInt()
         try {
-            return dial(address, attemptTimeout)
+            // Only cap the TCP connect wait, not gateway TLS or CONNECT.
+            // A blackholed first address should leave time for the other IP
+            // family. Once TCP connects, TLS still owns the full shared
+            // remaining transaction deadline, not this reduced TCP cap.
+            val tcpBudget = if (index < addresses.lastIndex && attemptTimeout > 500)
+                maxOf(250, attemptTimeout / 2) else attemptTimeout
+            return dial(address, attemptTimeout, tcpBudget)
         } catch (failure: IOException) {
             if (failure !is GatewayTcpConnectFailure &&
                 failure !is GatewayTcpConnectTimeout) throw failure

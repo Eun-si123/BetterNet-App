@@ -2,9 +2,13 @@ package io.betternet.next
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Handler
@@ -27,6 +31,9 @@ class MainActivity : Activity() {
     private var testConfiguration: RestrictedTestConfiguration? = null
     private var vpnStatus: TextView? = null
     private var consentButton: Button? = null
+    private val verifiedGateway = VerifiedGatewayTestLease()
+    private var debugStartButton: Button? = null
+    private var debugTestStatus: TextView? = null
     private var gatewayProbeRunning = false
     private val gatewayProbeGeneration = AtomicInteger(0)
 
@@ -77,7 +84,14 @@ class MainActivity : Activity() {
                 if (selectedApp != null) {
                     showRestrictedTestConfigurationDialog { configuration ->
                         gatewayProbeGeneration.incrementAndGet()
+                        verifiedGateway.clear()
+                        // Changing the destination, credentials or gateway is
+                        // a new authorization scope. Stop the old live VPN;
+                        // merely clearing the next-start lease is insufficient.
+                        invalidateRestrictedDebugUserScope()
+                        recordDebugEvent(RestrictedDebugEvent.CONFIG_UPDATED)
                         testConfiguration = configuration
+                        updateDebugStartAvailability()
                         consentButton?.isEnabled = true
                         configurationStatus.text = getString(R.string.test_config_summary,
                             configuration.gatewayName, configuration.gatewayPort,
@@ -102,8 +116,12 @@ class MainActivity : Activity() {
             isEnabled = false
             setOnClickListener {
                 gatewayProbeGeneration.incrementAndGet()
+                verifiedGateway.clear()
+                invalidateRestrictedDebugUserScope()
+                recordDebugEvent(RestrictedDebugEvent.SCOPE_CLEARED)
                 selectedApp = null
                 testConfiguration = null
+                updateDebugStartAvailability()
                 requestConsentButton.isEnabled = false
                 configurationStatus.setText(R.string.test_config_not_set)
                 configureButton.isEnabled = false
@@ -130,10 +148,14 @@ class MainActivity : Activity() {
                             // Reject an unobservable signer rather than silently
                             // downgrading to package-name/UID-only consent.
                             gatewayProbeGeneration.incrementAndGet()
+                            verifiedGateway.clear()
+                            invalidateRestrictedDebugUserScope()
+                            recordDebugEvent(RestrictedDebugEvent.SELECTION_CHANGED)
                             selectedApp = readInstalledAppIdentity(packageManager, choices[index].packageName)
                                 ?.takeIf { it.uid == choices[index].uid }
                                 ?.let { choices[index].copy(signerFingerprint = it.signerFingerprint) }
                             testConfiguration = null
+                            updateDebugStartAvailability()
                             requestConsentButton.isEnabled = false
                             configurationStatus.setText(R.string.test_config_not_set)
                             configureButton.isEnabled = selectedApp != null
@@ -202,6 +224,69 @@ class MainActivity : Activity() {
         }
         root.addView(authenticatedButton)
         root.addView(authenticatedStatus)
+        if (isDebugActivationBuild()) {
+            val testStatus = TextView(this).apply { setText(R.string.debug_test_not_started) }
+            debugTestStatus = testStatus
+            val startButton = Button(this).apply {
+                setText(R.string.debug_start_button)
+                isEnabled = false
+                setOnClickListener {
+                    val selected = selectedApp ?: return@setOnClickListener
+                    val config = testConfiguration ?: return@setOnClickListener
+                    val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+                    val network = manager.activeNetwork ?: return@setOnClickListener
+                    if (!verifiedGateway.validFor(selected, config, network) ||
+                        observeVpnReadiness() != VpnReadiness.PREPARED || gatewayProbeRunning) {
+                        testStatus.setText(R.string.debug_test_not_ready)
+                        updateDebugStartAvailability()
+                        return@setOnClickListener
+                    }
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle(R.string.debug_start_button)
+                        .setMessage(R.string.debug_test_warning)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.debug_start_confirm) { _, _ ->
+                            startRestrictedDebugTest(selected, config, network, testStatus)
+                        }.show()
+                }
+            }
+            debugStartButton = startButton
+            root.addView(startButton)
+            root.addView(Button(this).apply {
+                setText(R.string.stop_restricted_vpn_test)
+                setOnClickListener {
+                    verifiedGateway.clear()
+                    invalidateRestrictedDebugUserScope()
+                    updateDebugStartAvailability()
+                }
+            })
+            root.addView(testStatus)
+            root.addView(Button(this).apply {
+                setText(R.string.debug_view_events)
+                setOnClickListener {
+                    // Explicit local preview; nothing is auto-sent or copied.
+                    val preview = RestrictedDebugEvents.journal.snapshot()
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle(R.string.debug_view_events)
+                        .setMessage(preview)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setNeutralButton(R.string.debug_clear_events) { _, _ ->
+                            RestrictedDebugEvents.journal.clear()
+                        }
+                        .setPositiveButton(R.string.debug_copy_events) { _, _ ->
+                            try {
+                                val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText(
+                                    "BetterNet A1 diagnostic events", preview,
+                                ))
+                                debugTestStatus?.setText(R.string.debug_events_copied)
+                            } catch (_: RuntimeException) {
+                                debugTestStatus?.setText(R.string.debug_events_copy_failed)
+                            }
+                        }.show()
+                }
+            })
+        }
         // Keep the selection and clear controls reachable on small screens or large fonts.
         setContentView(ScrollView(this).apply {
             fitsSystemWindows = true
@@ -214,6 +299,8 @@ class MainActivity : Activity() {
         // Invalidate in-flight diagnostics before the Activity is discarded.
         // Network probes must not continue on a stale screen or selection.
         gatewayProbeGeneration.incrementAndGet()
+        verifiedGateway.clear()
+        RestrictedDebugActivationRegistry.handoff.clear()
         super.onDestroy()
     }
 
@@ -222,6 +309,7 @@ class MainActivity : Activity() {
         // Consent may have changed in the system dialog or while backgrounded.
         if (selectedApp != null && testConfiguration != null) checkVpnReadiness()
         else vpnStatus?.setText(R.string.vpn_readiness_not_checked)
+        updateDebugStartAvailability()
     }
 
     /**
@@ -328,6 +416,72 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun invalidateRestrictedDebugUserScope() {
+        recordDebugEvent(RestrictedDebugEvent.STOP_REQUESTED)
+        revokeRestrictedDebugScope(RestrictedDebugActivationRegistry.handoff) {
+            stopService(Intent(this, SelectedAppVpnService::class.java))
+        }
+        // The stop request is asynchronous; do not imply that Android has
+        // already removed the TUN or foreground notification.
+        debugTestStatus?.setText(R.string.debug_test_stop_requested)
+    }
+
+    private fun recordDebugEvent(event: RestrictedDebugEvent) {
+        RestrictedDebugEvents.record(
+            applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0, event,
+        )
+    }
+
+    private fun isDebugActivationBuild(): Boolean =
+        applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    private fun updateDebugStartAvailability() {
+        val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        val ready = observeVpnReadiness() == VpnReadiness.PREPARED
+        val approved = verifiedGateway.validFor(
+            selectedApp, testConfiguration, manager.activeNetwork
+        )
+        debugStartButton?.isEnabled = canOfferRestrictedDebugStart(
+            isDebugActivationBuild(), ready && !gatewayProbeRunning, approved,
+        )
+    }
+
+    /** This is the only user-driven debug VPN start path. Consent and the
+     * previously verified HTTPS gateway are necessary, but not sufficient:
+     * the Service validates all mutable Android state again before its TUN.
+     */
+    private fun startRestrictedDebugTest(
+        selected: AppChoice, config: RestrictedTestConfiguration,
+        network: Network, status: TextView,
+    ) {
+        val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        if (!isDebugActivationBuild() || selectedApp !== selected ||
+            testConfiguration !== config || manager.activeNetwork != network ||
+            !verifiedGateway.validFor(selected, config, network) ||
+            observeVpnReadiness() != VpnReadiness.PREPARED || gatewayProbeRunning) {
+            status.setText(R.string.debug_test_not_ready)
+            updateDebugStartAvailability()
+            return
+        }
+        verifiedGateway.clear() // One successful preflight authorizes at most one start attempt.
+        updateDebugStartAvailability()
+        try {
+            val ticket = RestrictedActivationTicket.forFutureExplicitConfirmation(selected, config)
+            val handle = RestrictedDebugActivationRegistry.handoff.stage(
+                ticket, selected, config, network.networkHandle
+            )
+            recordDebugEvent(RestrictedDebugEvent.START_REQUESTED)
+            startForegroundService(Intent(this, SelectedAppVpnService::class.java)
+                .setAction(ACTION_START_RESTRICTED_DEBUG)
+                .putExtra(EXTRA_RESTRICTED_HANDLE, handle))
+            status.setText(R.string.debug_test_start_requested)
+        } catch (_: RuntimeException) {
+            RestrictedDebugActivationRegistry.handoff.clear()
+            recordDebugEvent(RestrictedDebugEvent.START_REQUEST_FAILED)
+            status.setText(R.string.debug_test_start_failed)
+        }
+    }
+
     /** One user-confirmed TLS handshake on a pinned non-VPN network, never a VPN start. */
     private fun startGatewayTlsProbe(
         selected: AppChoice, config: RestrictedTestConfiguration,
@@ -384,7 +538,9 @@ class MainActivity : Activity() {
             return
         }
         val generation = gatewayProbeGeneration.get()
+        verifiedGateway.clear()
         gatewayProbeRunning = true
+        updateDebugStartAvailability()
         button.isEnabled = false
         status.setText(R.string.authenticated_probe_running)
         Thread({
@@ -400,8 +556,15 @@ class MainActivity : Activity() {
                 gatewayProbeRunning = false
                 if (probeStillCurrent(generation, gatewayProbeGeneration.get(), isDestroyed)) {
                     button.isEnabled = true
+                    if (result != null && selectedApp === selected && testConfiguration === config) {
+                        verifiedGateway.approve(selected, config, network)
+                        recordDebugEvent(RestrictedDebugEvent.HTTPS_PREFLIGHT_PASSED)
+                    } else {
+                        recordDebugEvent(RestrictedDebugEvent.HTTPS_PREFLIGHT_FAILED)
+                    }
                     status.text = if (result == null) getString(R.string.authenticated_probe_failed)
                         else getString(R.string.authenticated_probe_response, result)
+                    updateDebugStartAvailability()
                 }
             }
         }, "BetterNet-AuthenticatedHttpsProbe").start()
@@ -417,6 +580,7 @@ class MainActivity : Activity() {
             VpnReadiness.NEEDS_CONSENT -> R.string.vpn_readiness_consent_required
             VpnReadiness.PREPARED -> R.string.vpn_readiness_prepared
         })
+        updateDebugStartAvailability()
     }
 
     /** Snapshot only; absence of a visible VPN is not proof of coexistence. */
