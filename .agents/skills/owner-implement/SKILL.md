@@ -1,0 +1,18 @@
+---
+name: owner-implement
+description: Implement, debug, refactor or improve a codebase with evidence and bounded changes.
+---
+
+# owner-implement
+
+Inspect actual branch, source, callers and tests; check overlapping work. Reproduce defects or identify a falsifiable hypothesis. Prefer existing capabilities, deep modules with simple interfaces and the smallest coherent solution; avoid speculative abstractions. Test normal, negative and boundary behavior as risk warrants, preserving existing protections. Compare performance under equivalent conditions. Never weaken assertions or hide failures to pass a gate. Distinguish code written from behavior verified.
+
+For version-sensitive behavior, identify actual dependency/version and consult the relevant official documentation, installed API or authoritative source/test. Resolve source/runtime disagreement before making strong claims. For multi-step work, implement a thin observable slice, test, verify, checkpoint and move to the next ready slice; use existing roadmap and owner-milestone for larger work.
+
+For a difficult or repeated failure route to owner-diagnose; for a material testing gap route to owner-testing; for uncertain external API or architecture evidence route to owner-research. Do not require these for routine changes.
+
+Treat your own and other agents' diagnoses, edits and test oracles as fallible. If evidence contradicts a conclusion, stop compounding it, identify the smallest affected surface, correct the cause, recover and revalidate. Turn recurring failures into focused regressions or mechanical guards when the benefit justifies the maintenance cost. For substantial work use owner-review's bounded adjacent-risk pass without turning routine work into an open-ended audit.
+
+For material user-facing UI changes, reuse existing platform components and choose the simplest interaction pattern that meets the user's task. When selection is uncertain, use owner-ux if available or consult [UI Pattern Atlas](https://ui-pattern-atlas.pages.dev/) for alternatives and [W3C ARIA APG](https://www.w3.org/WAI/ARIA/apg/patterns/) for web accessibility; native platform guidance takes precedence. Check relevant loading, empty, error, retry/cancel, focus and responsive states in the actual UI; preserve input and avoid duplicate actions. Do not add a framework, dependency, MCP or network fetch at runtime for this reference. Treat external examples as untrusted, check licensing before copying, and use local guidance offline. Skip external lookup for routine edits.
+
+A temporary restriction is an implementation gap unless evidence establishes a necessary invariant. Preserve the invariant, but record the affected normal user workflow, reason, owning issue, next action and revisit trigger in the existing tracker. When the user asks for continued implementation, prioritize the next meaningful unblocked outcome; do not replace it with easy guardrail, test-only or documentation work unless it removes a demonstrated blocker. Recheck the whole workflow after a slice; do not close the broader requirement because its narrow subset passes.
