@@ -1,6 +1,6 @@
 # Linux/Ubuntu gateways and volunteer node policy
 
-**Design-only future capability.** The existing [implementation Draft PR #7](https://github.com/Eun-si123/BetterNet-App/pull/7) contains a **localhost-only reference gateway** for integration tests; it is not a production server, not an enrolled volunteer, not externally exposed and not a general public proxy. This document contains **no deployment commands to run on personal infrastructure**.
+**Design-only future capability.** The default branch already carries a **localhost-only reference gateway** merged from [PR #7](https://github.com/Eun-si123/BetterNet-App/pull/7) (see [`gateway/`](https://github.com/Eun-si123/BetterNet-App/tree/main/gateway)); it exists only for integration tests, and is not a production server, not an enrolled volunteer, not externally exposed and not a general public proxy. This document contains **no deployment commands to run on personal infrastructure**.
 
 ## Operator experience: simple to expert
 
