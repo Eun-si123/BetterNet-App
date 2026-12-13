@@ -10,7 +10,7 @@
 - Dormant A1 components, merged from PR #7 and already in the default branch: the fail-closed `SelectedAppVpnService` builder/activation boundary, `RestrictedTun*` ownership/lifecycle/pump/session, per-packet ingress and DNS/TCP primitives, verified gateway TLS and scoped HTTP CONNECT clients, diagnostic probes, and the **loopback-only** Python reference gateway in [`gateway/`](../gateway/loopback_gateway.py) with its tests. No code starts the service or invokes activation, so they forward nothing; `MAIN` status does not imply a device pass.
 - [Android CI](../.github/workflows/android.yml): JVM tests, Lint and debug APK with SHA/artifact checksums, plus the isolated loopback gateway tests, the Linux netem regression and the merged-manifest always-on audit. Neither an APK nor a CI pass establishes selected-app connectivity.
 
-## Reviewed in open PR #20 (`DRAFT PR`, not default-branch code)
+## Under review in open PR #20 (not default-branch code)
 
 [PR #20](https://github.com/Eun-si123/BetterNet-App/pull/20), which absorbed #22 and the TCP fix from #19, proposes a debug-only, explicit one-use activation handoff after an approved HTTPS probe: scoped DNS/HTTPS host routes, notification Stop, an independent 120s watchdog, an 8 MiB combined TUN budget and a local opt-in diagnostic event preview. Release builds refuse activation. It is not part of the default-branch APK, and a real device's selected-app HTTPS response is **NOT RUN**. No home-server deployment or general Internet relay is in use.
 
