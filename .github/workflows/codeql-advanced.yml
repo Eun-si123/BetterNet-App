@@ -81,16 +81,7 @@ jobs:
       - name: Install Android SDK 36
         if: matrix.language == 'java-kotlin'
         shell: bash
-        run: |
-          set -euo pipefail
-          for cli in "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager; do
-            if [[ -x "$cli" ]]; then
-              "$cli" --install 'platforms;android-36' 'build-tools;35.0.0'
-              exit $?
-            fi
-          done
-          echo 'Android SDK command-line tools were not found' >&2
-          exit 1
+        run: bash scripts/ensure-ci-android-sdk.sh
       - name: Initialize CodeQL
         uses: github/codeql-action/init@776237d428f23fefc3d9e0fe1962921cbcd53e17 # v4
         with:
