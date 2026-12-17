@@ -45,7 +45,6 @@ jobs:
         run: |
           python3 -m unittest scripts.test_ci_changed_files -v
           python3 -m unittest discover -s scripts -p 'test_check_docs.py' -v
-          python3 -m unittest scripts.test_ci_changed_files -v
           python3 scripts/check_docs.py
 
   build:
@@ -59,6 +58,7 @@ jobs:
           persist-credentials: false
       - name: Validate local documentation and checker regressions
         run: |
+          python3 -m unittest scripts.test_ensure_ci_android_sdk -v
           python3 -m unittest discover -s scripts -p 'test_check_docs.py' -v
           python3 scripts/check_docs.py
       - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
@@ -73,15 +73,7 @@ jobs:
           cache-provider: basic
       - name: Install Android SDK packages
         shell: bash
-        run: |
-          for cli in "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager; do
-            if [ -x "$cli" ]; then
-              "$cli" --install "platforms;android-36" "build-tools;35.0.0"
-              exit $?
-            fi
-          done
-          echo "::error::Android command-line SDK tools are missing"
-          exit 1
+        run: bash scripts/ensure-ci-android-sdk.sh
       - name: Verify isolated loopback gateway
         run: python3 -m unittest discover -s gateway/tests -v
       - name: Verify isolated Linux netem gateway regression
