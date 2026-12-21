@@ -12,11 +12,13 @@ import sys
 from pathlib import Path
 
 # Gradle indented dependency tree lines, including transitive and cached nodes.
+# Capture every io.netty artifact regardless of its version, so a non-4.1.x
+# Netty line cannot be mistaken for "no Netty on the classpath".
 NETTY = re.compile(
-    r"io\.netty:(netty-[a-z0-9-]+):"
-    r"(4\.1\.\d+\.Final)"
-    r"(?:\s*->\s*(4\.1\.\d+\.Final))?"
+    r"io\.netty:([a-z0-9-]+):([^\s,()]+)"
+    r"(?:\s*->\s*([^\s,()]+))?"
 )
+NETTY_MENTION = re.compile(r"io\.netty:[a-z0-9-]+:")
 PATCHED_VERSION = "4.1.137.Final"
 CRITICAL_MODULES = frozenset({
     "netty-handler", "netty-codec-http", "netty-codec-http2",
@@ -26,22 +28,29 @@ CRITICAL_MODULES = frozenset({
 
 def check_versions(report: str, *, allow_no_netty: bool = False) -> list[str]:
     found: dict[str, set[str]] = {}
+    netty_mentions = 0
+    parsed_mentions = 0
     for line in report.splitlines():
+        netty_mentions += len(NETTY_MENTION.findall(line))
         for match in NETTY.finditer(line):
+            parsed_mentions += 1
             name, requested, selected = match.groups()
             found.setdefault(name, set()).add(selected or requested)
 
-    if not found and allow_no_netty:
+    # Absence is acceptable only when the output contains no io.netty line at all.
+    if netty_mentions == 0 and allow_no_netty:
         return []
 
     problems = []
+    if netty_mentions > parsed_mentions:
+        problems.append("Unparseable io.netty dependency line(s) in Gradle buildEnvironment output")
     missing = CRITICAL_MODULES - found.keys()
     if missing:
         problems.append("No classpath evidence for: " + ", ".join(sorted(missing)))
     for name, versions in sorted(found.items()):
         if versions != {PATCHED_VERSION}:
             problems.append(f"{name}: resolved {', '.join(sorted(versions))}; expected {PATCHED_VERSION}")
-    if not found:
+    if netty_mentions == 0:
         problems.append("No Netty modules detected in Gradle buildEnvironment output")
     return problems
 

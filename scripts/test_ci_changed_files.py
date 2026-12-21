@@ -50,6 +50,29 @@ class ChangeScopeTests(unittest.TestCase):
         self.assertTrue(needs_heavy_validation(
             "pull_request", self.base, head, "", self.repo))
 
+    def test_code_renamed_to_markdown_runs_heavy(self):
+        (self.repo / "src").mkdir()
+        (self.repo / "src" / "a.py").write_text("print(3)\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "add source")
+        base = self.git("rev-parse", "HEAD")
+        (self.repo / "docs").mkdir()
+        self.git("mv", "src/a.py", "docs/a.md")
+        self.git("commit", "-qm", "rename source to markdown")
+        head = self.git("rev-parse", "HEAD")
+        self.assertTrue(needs_heavy_validation(
+            "pull_request", base, head, "", self.repo))
+        self.assertTrue(needs_heavy_validation(
+            "push", "", head, base, self.repo))
+
+    def test_markdown_renamed_to_markdown_still_skips_heavy(self):
+        base = self.commit("docs/a.md", "doc\n")
+        self.git("mv", "docs/a.md", "docs/b.md")
+        self.git("commit", "-qm", "rename document")
+        head = self.git("rev-parse", "HEAD")
+        self.assertFalse(needs_heavy_validation(
+            "pull_request", base, head, "", self.repo))
+
     def test_workflow_or_manual_or_unsupported_event_runs(self):
         head = self.commit(".github/workflows/ci.yml", "name: check\n")
         self.assertTrue(needs_heavy_validation(
