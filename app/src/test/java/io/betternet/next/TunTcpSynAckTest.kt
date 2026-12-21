@@ -1291,24 +1291,113 @@ class TunTcpSynAckTest {
         }
     }
 
-    @Test fun gatewayEofCloseFailureRetiresFlowWithoutFin() {
-        val syn = request(4)
-        val flow = OfflineTcpHandshake()
-        assertNotNull(flow.begin(syn, 42, 1280, 100))
-        assertTrue(flow.acceptFinalAck(finalAck(syn, 42), 101))
-        val broken = object : InputStream() {
-            override fun read(): Int = -1
-            override fun read(b: ByteArray, off: Int, len: Int): Int = -1
-            override fun close() { throw IOException("close failed") }
+    @Test fun gatewayEofNeverClosesCallerOwnedTunnelInput() {
+        // Closing an SSLSocket input stream tears down the whole socket. EOF
+        // must leave the caller-owned tunnel open for a later client FIN's
+        // upstream half-close, and must never call close() on that stream.
+        for (version in listOf(4, 6)) {
+            val syn = request(version)
+            val flow = OfflineTcpHandshake(10_000)
+            val isn = 42L
+            assertNotNull(flow.begin(syn, isn, 1280, 100))
+            assertTrue(flow.acceptFinalAck(finalAck(syn, isn), 101))
+            var closeAttempts = 0
+            val eof = object : InputStream() {
+                override fun read(): Int = -1
+                override fun read(b: ByteArray, off: Int, len: Int): Int = -1
+                override fun close() {
+                    closeAttempts++
+                    throw IOException("close must not be attempted")
+                }
+            }
+            val fin = flow.readTunnelResponse(eof, 1280, 102)!!
+            val ip = if (version == 4) 20 else 40
+            assertEquals(0, closeAttempts)
+            assertEquals(0x11, fin[ip + 13].toInt() and 255)
+            assertEquals(0, tcpChecksum(fin, version))
+            var halfCloses = 0
+            val ack = flow.acceptClientFin(finalAck(syn, isn, flags = 0x11,
+                acknowledgement = isn + 2), 103) { halfCloses++ }!!
+            assertEquals(0, closeAttempts)
+            assertEquals(1, halfCloses)
+            assertEquals(0x10, ack[ip + 13].toInt() and 255)
+            assertEquals(0, tcpChecksum(ack, version))
+            assertEquals(isn + 2, u32(ack, ip + 4))
+            assertEquals(1L, u32(ack, ip + 8))
+            assertFalse(flow.isEstablished(104))
+            assertNull(flow.retryPendingResponse(700))
         }
-        try {
-            flow.readTunnelResponse(broken, 1280, 102)
-            fail("Expected stream close failure")
-        } catch (expected: IOException) {
-            assertEquals("close failed", expected.message)
+    }
+
+    @Test fun clientFinAckCanAcknowledgePendingServerFinInSamePacket() {
+        // A peer may acknowledge the server FIN and close its own direction
+        // with one FIN|ACK; both halves must complete instead of stalling.
+        for (version in listOf(4, 6)) {
+            for (isn in listOf(123L, 0xffff_ffffL)) {
+                val syn = request(version)
+                val flow = OfflineTcpHandshake()
+                val ip = if (version == 4) 20 else 40
+                assertNotNull(flow.begin(syn, isn, 1280, 100))
+                assertTrue(flow.acceptFinalAck(finalAck(syn, isn), 101))
+                val eof = ByteArrayInputStream(byteArrayOf())
+                val fin = flow.readTunnelResponse(eof, 1280, 102)!!
+                assertEquals(0x11, fin[ip + 13].toInt() and 255)
+                assertNull(flow.offerResponse(byteArrayOf(1), 1280, 103))
+                val serverFinAck = (isn + 2) and 0xffff_ffffL
+                var shutdowns = 0
+                // An ACK that stops short of the server FIN is rejected.
+                assertNull(flow.acceptClientFin(finalAck(syn, isn, flags = 0x11,
+                    acknowledgement = (isn + 1) and 0xffff_ffffL), 104) { shutdowns++ })
+                // Malformed combined packets never half-close upstream.
+                for (bad in listOf(
+                    finalAck(syn, isn, flags = 0x11, acknowledgement = serverFinAck, sequence = 1),
+                    finalAck(syn, isn, flags = 0x11, acknowledgement = serverFinAck, sourcePort = 49153),
+                    finalAck(syn, isn, flags = 0x19, acknowledgement = serverFinAck),
+                    finalAck(syn, isn, flags = 0x11, acknowledgement = serverFinAck,
+                        payload = byteArrayOf(9)),
+                )) {
+                    assertNull(flow.acceptClientFin(bad, 105) { shutdowns++ })
+                }
+                assertEquals(0, shutdowns)
+                val ack = flow.acceptClientFin(finalAck(syn, isn, flags = 0x11,
+                    acknowledgement = serverFinAck), 106) { shutdowns++ }!!
+                assertEquals(1, shutdowns)
+                assertEquals(0x10, ack[ip + 13].toInt() and 255)
+                assertEquals(0, tcpChecksum(ack, version))
+                assertEquals(serverFinAck, u32(ack, ip + 4))
+                assertEquals(1L, u32(ack, ip + 8)) // client ISN wraps, FIN consumes one
+                assertFalse(flow.isEstablished(107))
+                assertNull(flow.retryPendingResponse(700))
+                assertNull(flow.acceptClientFin(finalAck(syn, isn, flags = 0x11,
+                    acknowledgement = serverFinAck), 108) { shutdowns++ })
+                assertEquals(1, shutdowns)
+            }
         }
-        assertFalse(flow.isEstablished(103))
-        assertNull(flow.retryPendingResponse(104))
+    }
+
+    @Test fun clientFinAckAfterPureFinAckStillHalfClosesForBothFamilies() {
+        // Separate ACK-then-FIN remains accepted alongside the combined packet.
+        for (version in listOf(4, 6)) {
+            val syn = request(version)
+            val flow = OfflineTcpHandshake()
+            assertNotNull(flow.begin(syn, 123L, 1280, 100))
+            assertTrue(flow.acceptFinalAck(finalAck(syn, 123L), 101))
+            val fin = flow.readTunnelResponse(ByteArrayInputStream(byteArrayOf()), 1280, 102)!!
+            assertArrayEquals(fin, flow.retryPendingResponse(602))
+            assertTrue(flow.acceptResponseAck(finalAck(syn, 123L,
+                acknowledgement = 125L), 603))
+            assertFalse(flow.acceptResponseAck(finalAck(syn, 123L,
+                acknowledgement = 125L), 604)) // server FIN already acknowledged
+            var shutdowns = 0
+            val ack = flow.acceptClientFin(finalAck(syn, 123L, flags = 0x11,
+                acknowledgement = 125L), 605) { shutdowns++ }!!
+            val ip = if (version == 4) 20 else 40
+            assertEquals(1, shutdowns)
+            assertEquals(0x10, ack[ip + 13].toInt() and 255)
+            assertEquals(0, tcpChecksum(ack, version))
+            assertEquals(125L, u32(ack, ip + 4))
+            assertFalse(flow.isEstablished(606))
+        }
     }
 
     @Test fun dormantBridgePumpsFullOfflineRequestReplyForIpv4AndIpv6() {
@@ -1578,6 +1667,71 @@ class TunTcpSynAckTest {
             ByteArrayInputStream(syn.bytes), ByteArrayOutputStream(), 101))
     }
 
+
+    @Test fun dormantBridgeServerEofKeepsCloseCoupledTunnelOpenForClientFin() {
+        // SSLSocket.inputStream.close() closes the whole socket. Server EOF must
+        // leave the caller-owned tunnel open so the client FIN's upstream
+        // half-close can still use the output half of the same socket.
+        for (version in listOf(4, 6)) {
+            val syn = request(version)
+            val serverIsn = 321L
+            var socketClosed = false
+            var releases = 0
+            var halfCloses = 0
+            val tunnelInput = object : InputStream() {
+                override fun read(): Int = -1
+                override fun read(b: ByteArray, off: Int, len: Int): Int = -1
+                override fun close() { socketClosed = true }
+            }
+            val tunnelOutput = object : OutputStream() {
+                override fun write(b: Int) {
+                    if (socketClosed) throw IOException("Socket is closed")
+                }
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    if (socketClosed) throw IOException("Socket is closed")
+                }
+                override fun flush() {
+                    if (socketClosed) throw IOException("Socket is closed")
+                }
+            }
+            val bridge = OfflineTcpTunBridge(
+                tunnelInput, tunnelOutput, 1280, serverIsn,
+                upstreamHalfClose = {
+                    tunnelOutput.write(0) // same socket's shutdownOutput
+                    tunnelOutput.flush()
+                    halfCloses++
+                },
+                onClose = { socketClosed = true; releases++ },
+                allowedDestination = syn.header.destination,
+            )
+            val tunOutput = ByteArrayOutputStream()
+            fun deliver(packet: TunIngressResult.Packet, time: Long): ByteArray {
+                tunOutput.reset()
+                assertTrue(bridge.pumpOneTunPacket(
+                    ByteArrayInputStream(packet.bytes), tunOutput, time))
+                return tunOutput.toByteArray()
+            }
+            assertTrue(deliver(syn, 100).isNotEmpty())
+            assertTrue(deliver(finalAck(syn, serverIsn), 101).isEmpty())
+            tunOutput.reset()
+            assertTrue(bridge.pumpOneGatewayReply(tunOutput, 102))
+            val fin = tunOutput.toByteArray()
+            val ip = if (version == 4) 20 else 40
+            assertEquals(0x11, fin[ip + 13].toInt() and 255)
+            assertEquals(0, tcpChecksum(fin, version))
+            assertFalse(socketClosed) // EOF must not close the caller's stream.
+            assertEquals(0, releases)
+            val clientFinAck = deliver(finalAck(syn, serverIsn, flags = 0x11,
+                acknowledgement = serverIsn + 2), 103)
+            assertEquals(1, halfCloses)
+            assertEquals(0x10, clientFinAck[ip + 13].toInt() and 255)
+            assertEquals(0, tcpChecksum(clientFinAck, version))
+            assertEquals(1, releases) // Only the caller's onClose releases it.
+            assertTrue(socketClosed)
+            assertFalse(bridge.pumpOneGatewayReply(tunOutput, 104))
+            assertEquals(1, releases)
+        }
+    }
 
     @Test fun dormantBridgeReleasesGatewayOnNaturalFinInEitherOrder() {
         for (version in listOf(4, 6)) for (clientFirst in listOf(true, false)) {

@@ -470,6 +470,56 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(("2001:db8::1", 443),
                          authorize(self.request(authority="[2001:db8::1]:443"), ipv6))
 
+    def test_ipv6_authority_accepts_only_canonical_target_and_port(self):
+        ipv6 = GatewayConfig(TOKEN, "2001:db8::1", "dns.example", "2001:db8::2")
+        # Android may send the full (uncompressed) IPv6 literal while Python
+        # serializes the compressed form; both name the same approved target.
+        for authority in (
+            "[2001:db8::1]:443",
+            "[2001:db8:0:0:0:0:0:1]:443",
+            "[2001:0DB8:0000:0000:0000:0000:0000:0001]:443",
+        ):
+            with self.subTest(authority=authority):
+                self.assertEqual(("2001:db8::1", 443),
+                                 authorize(self.request(authority=authority), ipv6))
+        for authority in (
+            "[2001:db8::2]:443",  # wrong address
+            "[2001:db8::10]:443",
+            "[2001:db8::1]:8443",  # wrong port
+            "[2001:db8::1]",  # missing port
+            "[2001:db8::1]:",  # empty port
+            "[2001:db8::1]:4430",
+            "2001:db8::1:443",  # non-bracketed authority
+            "2001:db8::1]:443",
+            "[2001:db8::1]:443 ",  # trailing data
+            "[2001:db8::1%eth0]:443",  # interface zone identifier
+            "[2001:db8::1%25eth0]:443",
+            "[2001:db8::1%1]:443",
+        ):
+            with self.subTest(authority=authority):
+                self.assertIsNone(authorize(self.request(authority=authority), ipv6))
+        # The Host header must still match the request-line authority text exactly.
+        full_form = "2001:db8:0:0:0:0:0:1"
+        compressed = "2001:db8::1"
+        mismatched_host = (
+            f"CONNECT [{full_form}]:443 HTTP/1.1\r\n"
+            f"Host: [{compressed}]:443\r\n"
+            f"Proxy-Authorization: Bearer {TOKEN}\r\n\r\n"
+        ).encode("ascii")
+        self.assertIsNone(authorize(mismatched_host, ipv6))
+        matched_host = (
+            f"CONNECT [{full_form}]:443 HTTP/1.1\r\n"
+            f"Host: [{full_form}]:443\r\n"
+            f"Proxy-Authorization: Bearer {TOKEN}\r\n\r\n"
+        ).encode("ascii")
+        self.assertEqual(("2001:db8::1", 443), authorize(matched_host, ipv6))
+        # DNS over TLS still maps to the configured IPv6 DNS address only.
+        self.assertEqual(("2001:db8::2", 853),
+                         authorize(self.request(authority="dns.example:853"), ipv6))
+        # An IPv4 gateway configuration never accepts bracketed or mapped forms.
+        self.assertIsNone(authorize(self.request(authority="[127.0.0.1]:443"), self.config))
+        self.assertIsNone(authorize(self.request(authority="[::ffff:127.0.0.1]:443"), self.config))
+
     def test_oversized_header_is_rejected_before_authorization(self):
         class FakeTls:
             def settimeout(self, value):

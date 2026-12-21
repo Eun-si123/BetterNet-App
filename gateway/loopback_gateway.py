@@ -41,12 +41,42 @@ class GatewayConfig:
 
     def allowed_target(self, authority: str):
         ip = ipaddress.ip_address(self.https_ip)
-        https_authority = f"[{ip}]:443" if ip.version == 6 else f"{ip}:443"
-        if authority == https_authority:
+        if ip.version == 6:
+            # Android may serialize an IPv6 CONNECT authority in full
+            # (uncompressed) form while Python compresses it. Compare the
+            # canonical address and port, not the literal text.
+            parsed = parse_ipv6_authority(authority)
+            if parsed is not None and parsed == (ip, 443):
+                return (str(ip), 443)
+        elif authority == f"{ip}:443":
             return (str(ip), 443)
         if authority == f"{self.dns_host}:853":
             return (str(ipaddress.ip_address(self.dns_ip)), 853)
         return None
+
+
+def parse_ipv6_authority(authority: str):
+    """Parse a bracketed IPv6 authority, returning (IPv6Address, port) or None.
+
+    Zoned literals (``%zone``) and unbracketed or malformed forms are rejected:
+    only one canonical address with an explicit decimal port is a valid target.
+    """
+    if not authority.startswith("["):
+        return None
+    end = authority.find("]")
+    if end < 0 or authority[end + 1:end + 2] != ":":
+        return None
+    literal = authority[1:end]
+    port_text = authority[end + 2:]
+    if not literal or "%" in literal:
+        return None
+    if not port_text.isascii() or not port_text.isdigit() or len(port_text) > 5:
+        return None
+    try:
+        address = ipaddress.IPv6Address(literal)
+    except ValueError:
+        return None
+    return (address, int(port_text))
 
 
 def read_request(tls: ssl.SSLSocket, deadline: float) -> bytes:
