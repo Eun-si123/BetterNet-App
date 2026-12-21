@@ -62,4 +62,5 @@
   <string name="authenticated_probe_running">Checking authenticated HTTPS path…</string>
   <string name="authenticated_probe_response">Verified HTTPS peer responded with HTTP %1$d via the gateway. No VPN or selected-app forwarding was tested.</string>
   <string name="authenticated_probe_failed">Authenticated HTTPS path failed or authorization changed. No VPN was started.</string>
+  <string name="probe_cancelled">Check cancelled because the selected app or test path changed. No VPN was started.</string>
 </resources>
