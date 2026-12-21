@@ -87,14 +87,14 @@ Four complementary success pillars, **not interchangeable scores**:
 | Gate | Required evidence | Not established by documentation |
 | --- | --- | --- |
 | A0 · local safe base | Exact-source Android build/CI + physical install/UI/lifecycle + no traffic capture without consent | Installation or VPN success merely from APK build |
-| A1 · real browser HTTPS | Selected-app physical Android end-to-end request through authenticated destination path; correct response, second app excluded, negative TLS/DNS/IPv4/IPv6/MTU/revoke/Stop tests | Local loopback TLS, synthetic echoes, TUN parsing, Draft PR code |
+| A1 · real browser HTTPS | Selected-app physical Android end-to-end request through authenticated destination path; correct response, second app excluded, negative TLS/DNS/IPv4/IPv6/MTU/revoke/Stop tests | Local loopback TLS, synthetic echoes, TUN parsing, dormant `main` code |
 | A2 · useful improvement | Matched randomized/repeated OFF/ON task outcomes, success/recovery p50/p95/p99, jitter/loss, bytes/energy/CPU, worsening cases and cost on healthy+compound poor profiles | One impressive synthetic percentage |
 | A3 · safe Auto | Stable decision rules, observed fallback/revert, flapping/strict/consent/budget/third-party VPN negative tests on appropriate devices | A policy diagram or shadow-only recommendation |
 | Separate optional capabilities | Feature-specific permissions, integrity, disabling, storage footprint, failures and real-device UX | Existence of a checkbox or source module |
 | Server/community/privacy release | Operator consent, auth, quota, independent trust checks, revocation, data retention, malicious-node response and disclosed limitations | A self-hosted node or self-signed clean scan |
 | GitHub release readiness | Signed/provenanced APK, clear diagnostic-preview vs active-routing distinction, reproducible rollback, privacy/security review and actual physical acceptance | Uploaded APK and successful CI alone |
 
-**As reviewed:** Public `main` is pre-alpha; A1 physical selected-app Internet success is **NOT RUN**, A2 not established, A3 prospective. Draft PR #7 contains substantial dormant isolated implementation but must not be presented as a live release. `BetterNet-private` experimental evidence cannot be counted as public-app acceptance or copied without separate source/license/privacy review.
+**As reviewed:** Public `main` is pre-alpha; A1 physical selected-app Internet success is **NOT RUN**, A2 not established, A3 prospective. `main` now contains that substantial dormant isolated implementation (merged from PR #7), but it must not be presented as a live release. `BetterNet-private` experimental evidence cannot be counted as public-app acceptance or copied without separate source/license/privacy review.
 
 ## Design challenge / pre-spec risk review (not an independent adversarial audit)
 

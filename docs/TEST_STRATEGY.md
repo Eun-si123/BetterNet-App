@@ -53,7 +53,7 @@ For each future optional component measure **baseline signed APK/download size, 
 
 ## CI and change management
 
-- Default branch: GitHub Actions compiles Android JVM tests, Lint and Debug APK with SHA/artifact checksums. Draft PR #7 adds isolated loopback and netem tests but has not been merged; always check the exact workflow tied to the commit.
+- Default branch: GitHub Actions compiles Android JVM tests, Lint and Debug APK with SHA/artifact checksums, and since [PR #7](https://github.com/Eun-si123/BetterNet-App/pull/7) merged it also runs the isolated loopback gateway tests, the Linux netem regression and the merged-VPN-manifest audit. Always check the exact workflow tied to the commit.
 - Android CI restores Gradle dependencies with the official setup-gradle
   cache and retries ONLY observable Maven repository HTTP 429 rate limits,
   at most twice with bounded backoff. Non-429 build, Lint and test failures
