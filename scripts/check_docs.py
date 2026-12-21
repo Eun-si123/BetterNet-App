@@ -13,17 +13,48 @@ import sys
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-# Markdown links; ignore fenced source code. Angle-wrapped destinations and
-# external web anchors are supported; dynamic/reference-style links are not.
-LINK = re.compile(r"(?<!!)\[[^\]\n]+\]\((<[^>\n]+>|[^\s)>]+)(?:\s+[\x27\x22][^\n]*[\x27\x22])?\)")
+# Inline Markdown links and images; ignore fenced source code. Link text may
+# wrap an image ([![alt](image.png)](target)), so both destinations are checked.
+# Angle-wrapped destinations and external web anchors are supported; dynamic
+# and reference-style links are not.
+DESTINATION = r"(<[^>\n]+>|[^\s)>]+)(?:\s+[\x27\x22][^\n]*[\x27\x22])?"
+LINK = re.compile(
+    r"(?<!!)\[((?:[^\[\]\n]|!?\[[^\[\]\n]*\]\([^)\n]*\))*)\]\("
+    + DESTINATION + r"\)"
+)
+IMAGE = re.compile(r"!\[([^\[\]\n]*)\]\(" + DESTINATION + r"\)")
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
 def documents(root: Path) -> list[Path]:
-    selected = [root / "README.md", root / "AGENTS.md"]
+    # Include every root-level Markdown file present (README, AGENTS, TRADEMARK,
+    # AUTHORS, ...) rather than a hard-coded subset that can silently drift.
+    selected = list(root.glob("*.md"))
     selected += list((root / "docs").rglob("*.md")) if (root / "docs").is_dir() else []
     selected += list((root / "gateway").rglob("*.md")) if (root / "gateway").is_dir() else []
     return sorted(set(path for path in selected if path.is_file()))
+
+
+def _check_destination(raw: str, doc: Path, root: Path, line_number: int) -> str | None:
+    raw = raw.strip("<>")
+    if raw.startswith("#"):
+        return None  # Local fragment without file path.
+    url = urlsplit(raw)
+    if url.scheme or url.netloc:
+        return None  # External HTTP(S), mailto, etc: no network I/O.
+    local_name = unquote(url.path)
+    if not local_name:
+        return None
+    if local_name.startswith("/"):
+        return f"{doc.relative_to(root)}:{line_number}: absolute path: {raw}"
+    target = (doc.parent / local_name).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return f"{doc.relative_to(root)}:{line_number}: escapes repository: {raw}"
+    if not target.is_file():
+        return f"{doc.relative_to(root)}:{line_number}: broken local link: {raw}"
+    return None
 
 
 def check(root: Path) -> list[str]:
@@ -45,26 +76,13 @@ def check(root: Path) -> list[str]:
             if active_fence is not None:
                 continue
             for match in LINK.finditer(line):
-                raw = match.group(1).strip("<>")
-                if raw.startswith("#"):
-                    continue  # Local fragment without file path.
-                url = urlsplit(raw)
-                if url.scheme or url.netloc:
-                    continue  # External HTTP(S), mailto, etc: no network I/O.
-                local_name = unquote(url.path)
-                if not local_name:
-                    continue
-                if local_name.startswith("/"):
-                    failures.append(f"{doc.relative_to(root)}:{line_number}: absolute path: {raw}")
-                    continue
-                target = (doc.parent / local_name).resolve()
-                try:
-                    target.relative_to(root)
-                except ValueError:
-                    failures.append(f"{doc.relative_to(root)}:{line_number}: escapes repository: {raw}")
-                    continue
-                if not target.is_file():
-                    failures.append(f"{doc.relative_to(root)}:{line_number}: broken local link: {raw}")
+                failure = _check_destination(match.group(2), doc, root, line_number)
+                if failure:
+                    failures.append(failure)
+            for match in IMAGE.finditer(line):
+                failure = _check_destination(match.group(2), doc, root, line_number)
+                if failure:
+                    failures.append(failure)
     return failures
 
 
