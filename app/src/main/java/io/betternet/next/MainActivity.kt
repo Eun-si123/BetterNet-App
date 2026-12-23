@@ -22,7 +22,6 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.util.concurrent.atomic.AtomicInteger
 
 /** Local-only prototype: selection and read-only VPN readiness never grant access or route traffic. */
 class MainActivity : Activity() {
@@ -34,8 +33,11 @@ class MainActivity : Activity() {
     private val verifiedGateway = VerifiedGatewayTestLease()
     private var debugStartButton: Button? = null
     private var debugTestStatus: TextView? = null
-    private var gatewayProbeRunning = false
-    private val gatewayProbeGeneration = AtomicInteger(0)
+    private val diagnosticProbes = DiagnosticProbeState()
+    private var gatewayProbeButton: Button? = null
+    private var gatewayProbeStatus: TextView? = null
+    private var authenticatedProbeButton: Button? = null
+    private var authenticatedProbeStatus: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,7 +85,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 if (selectedApp != null) {
                     showRestrictedTestConfigurationDialog { configuration ->
-                        gatewayProbeGeneration.incrementAndGet()
+                        invalidateDiagnosticProbes()
                         verifiedGateway.clear()
                         // Changing the destination, credentials or gateway is
                         // a new authorization scope. Stop the old live VPN;
@@ -115,7 +117,7 @@ class MainActivity : Activity() {
             setText(R.string.clear_app_selection)
             isEnabled = false
             setOnClickListener {
-                gatewayProbeGeneration.incrementAndGet()
+                invalidateDiagnosticProbes()
                 verifiedGateway.clear()
                 invalidateRestrictedDebugUserScope()
                 recordDebugEvent(RestrictedDebugEvent.SCOPE_CLEARED)
@@ -147,7 +149,7 @@ class MainActivity : Activity() {
                         .setItems(labels) { _, index ->
                             // Reject an unobservable signer rather than silently
                             // downgrading to package-name/UID-only consent.
-                            gatewayProbeGeneration.incrementAndGet()
+                            invalidateDiagnosticProbes()
                             verifiedGateway.clear()
                             invalidateRestrictedDebugUserScope()
                             recordDebugEvent(RestrictedDebugEvent.SELECTION_CHANGED)
@@ -179,12 +181,13 @@ class MainActivity : Activity() {
         root.addView(checkVpnButton)
         root.addView(requestConsentButton)
         val probeStatus = TextView(this).apply { setText(R.string.gateway_probe_not_run) }
+        gatewayProbeStatus = probeStatus
         val probeButton = Button(this).apply {
             setText(R.string.probe_gateway_tls)
             setOnClickListener {
                 val selected = selectedApp ?: return@setOnClickListener
                 val config = testConfiguration ?: return@setOnClickListener
-                if (gatewayProbeRunning || observeVpnReadiness() !in listOf(
+                if (diagnosticProbes.runningProbe != null || observeVpnReadiness() !in listOf(
                         VpnReadiness.NEEDS_CONSENT, VpnReadiness.PREPARED)) {
                     checkVpnReadiness()
                     return@setOnClickListener
@@ -194,21 +197,23 @@ class MainActivity : Activity() {
                     .setMessage(R.string.gateway_probe_warning)
                     .setNegativeButton(android.R.string.cancel, null)
                     .setPositiveButton(R.string.gateway_probe_confirm) { _, _ ->
-                        startGatewayTlsProbe(selected, config, probeStatus, this)
+                        startGatewayTlsProbe(selected, config, probeStatus)
                     }.show()
             }
         }
+        gatewayProbeButton = probeButton
         root.addView(probeButton)
         root.addView(probeStatus)
         val authenticatedStatus = TextView(this).apply {
             setText(R.string.authenticated_probe_not_run)
         }
+        authenticatedProbeStatus = authenticatedStatus
         val authenticatedButton = Button(this).apply {
             setText(R.string.authenticated_probe_button)
             setOnClickListener {
                 val selected = selectedApp ?: return@setOnClickListener
                 val config = testConfiguration ?: return@setOnClickListener
-                if (gatewayProbeRunning || observeVpnReadiness() !in listOf(
+                if (diagnosticProbes.runningProbe != null || observeVpnReadiness() !in listOf(
                         VpnReadiness.NEEDS_CONSENT, VpnReadiness.PREPARED)) {
                     checkVpnReadiness()
                     return@setOnClickListener
@@ -218,10 +223,11 @@ class MainActivity : Activity() {
                     .setMessage(R.string.authenticated_probe_warning)
                     .setNegativeButton(android.R.string.cancel, null)
                     .setPositiveButton(R.string.authenticated_probe_confirm) { _, _ ->
-                        startAuthenticatedHttpsProbe(selected, config, authenticatedStatus, this)
+                        startAuthenticatedHttpsProbe(selected, config, authenticatedStatus)
                     }.show()
             }
         }
+        authenticatedProbeButton = authenticatedButton
         root.addView(authenticatedButton)
         root.addView(authenticatedStatus)
         if (isDebugActivationBuild()) {
@@ -236,7 +242,7 @@ class MainActivity : Activity() {
                     val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
                     val network = manager.activeNetwork ?: return@setOnClickListener
                     if (!verifiedGateway.validFor(selected, config, network) ||
-                        observeVpnReadiness() != VpnReadiness.PREPARED || gatewayProbeRunning) {
+                        observeVpnReadiness() != VpnReadiness.PREPARED || diagnosticProbes.runningProbe != null) {
                         testStatus.setText(R.string.debug_test_not_ready)
                         updateDebugStartAvailability()
                         return@setOnClickListener
@@ -298,7 +304,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         // Invalidate in-flight diagnostics before the Activity is discarded.
         // Network probes must not continue on a stale screen or selection.
-        gatewayProbeGeneration.incrementAndGet()
+        diagnosticProbes.invalidate()
         verifiedGateway.clear()
         RestrictedDebugActivationRegistry.handoff.clear()
         super.onDestroy()
@@ -442,7 +448,7 @@ class MainActivity : Activity() {
             selectedApp, testConfiguration, manager.activeNetwork
         )
         debugStartButton?.isEnabled = canOfferRestrictedDebugStart(
-            isDebugActivationBuild(), ready && !gatewayProbeRunning, approved,
+            isDebugActivationBuild(), ready && diagnosticProbes.runningProbe == null, approved,
         )
     }
 
@@ -458,7 +464,7 @@ class MainActivity : Activity() {
         if (!isDebugActivationBuild() || selectedApp !== selected ||
             testConfiguration !== config || manager.activeNetwork != network ||
             !verifiedGateway.validFor(selected, config, network) ||
-            observeVpnReadiness() != VpnReadiness.PREPARED || gatewayProbeRunning) {
+            observeVpnReadiness() != VpnReadiness.PREPARED || diagnosticProbes.runningProbe != null) {
             status.setText(R.string.debug_test_not_ready)
             updateDebugStartAvailability()
             return
@@ -482,12 +488,29 @@ class MainActivity : Activity() {
         }
     }
 
+    /** In-flight diagnostics become stale when selection, configuration or the screen changes. */
+    private fun invalidateDiagnosticProbes() {
+        when (diagnosticProbes.invalidate()) {
+            DiagnosticProbe.GATEWAY_TLS -> gatewayProbeStatus?.setText(R.string.probe_cancelled)
+            DiagnosticProbe.AUTHENTICATED_HTTPS -> authenticatedProbeStatus?.setText(R.string.probe_cancelled)
+            null -> Unit
+        }
+    }
+
+    /** Diagnostic buttons are usable whenever no probe owns the shared in-flight slot. */
+    private fun refreshDiagnosticButtons() {
+        val enabled = diagnosticProbes.buttonsEnabled
+        gatewayProbeButton?.isEnabled = enabled
+        authenticatedProbeButton?.isEnabled = enabled
+        // The debug VPN start also waits for the shared diagnostic slot.
+        updateDebugStartAvailability()
+    }
+
     /** One user-confirmed TLS handshake on a pinned non-VPN network, never a VPN start. */
     private fun startGatewayTlsProbe(
-        selected: AppChoice, config: RestrictedTestConfiguration,
-        status: TextView, button: Button,
+        selected: AppChoice, config: RestrictedTestConfiguration, status: TextView,
     ) {
-        if (gatewayProbeRunning || selectedApp != selected ||
+        if (diagnosticProbes.runningProbe != null || selectedApp != selected ||
             testConfiguration !== config ||
             observeVpnReadiness() !in listOf(VpnReadiness.NEEDS_CONSENT, VpnReadiness.PREPARED)) {
             checkVpnReadiness()
@@ -498,36 +521,45 @@ class MainActivity : Activity() {
             status.setText(R.string.gateway_probe_failed)
             return
         }
-        val generation = gatewayProbeGeneration.get()
-        gatewayProbeRunning = true
-        button.isEnabled = false
+        val generation = diagnosticProbes.tryStart(DiagnosticProbe.GATEWAY_TLS) ?: return
+        refreshDiagnosticButtons()
         status.setText(R.string.gateway_probe_running)
         Thread({
-            val success = try {
+            var success = false
+            var fatal: Error? = null
+            try {
                 probeGatewayTlsWithoutVpn(manager, network, packageManager, packageName,
-                    selected, config.gatewayName, config.gatewayPort) { probeStillCurrent(generation, gatewayProbeGeneration.get(), isDestroyed) }
-                true
+                    selected, config.gatewayName, config.gatewayPort) {
+                        diagnosticProbes.isStillCurrent(generation, isDestroyed)
+                    }
+                success = true
             } catch (_: Exception) {
                 // Never expose DNS, credentials, endpoint details or exception text in UI/logs.
-                false
-            }
-            Handler(Looper.getMainLooper()).post {
-                gatewayProbeRunning = false
-                if (probeStillCurrent(generation, gatewayProbeGeneration.get(), isDestroyed)) {
-                    button.isEnabled = true
-                    status.setText(if (success) R.string.gateway_probe_success
-                        else R.string.gateway_probe_failed)
+            } catch (error: Error) {
+                fatal = error
+            } finally {
+                // Even a stale or fatal probe releases the slot and re-enables the buttons.
+                Handler(Looper.getMainLooper()).post {
+                    val completion = diagnosticProbes.finish(
+                        DiagnosticProbe.GATEWAY_TLS, generation, isDestroyed)
+                    if (isDestroyed) return@post
+                    refreshDiagnosticButtons()
+                    status.setText(when {
+                        completion == ProbeCompletion.STALE -> R.string.probe_cancelled
+                        success -> R.string.gateway_probe_success
+                        else -> R.string.gateway_probe_failed
+                    })
                 }
             }
+            fatal?.let { throw it }
         }, "BetterNet-GatewayTlsProbe").start()
     }
 
     /** Explicit diagnostic only: authenticates a gateway and reads one HTTPS status. */
     private fun startAuthenticatedHttpsProbe(
-        selected: AppChoice, config: RestrictedTestConfiguration,
-        status: TextView, button: Button,
+        selected: AppChoice, config: RestrictedTestConfiguration, status: TextView,
     ) {
-        if (gatewayProbeRunning || selectedApp != selected || testConfiguration !== config ||
+        if (diagnosticProbes.runningProbe != null || selectedApp != selected || testConfiguration !== config ||
             observeVpnReadiness() !in listOf(VpnReadiness.NEEDS_CONSENT, VpnReadiness.PREPARED)) {
             checkVpnReadiness()
             return
@@ -537,36 +569,47 @@ class MainActivity : Activity() {
             status.setText(R.string.authenticated_probe_failed)
             return
         }
-        val generation = gatewayProbeGeneration.get()
+        val generation = diagnosticProbes.tryStart(DiagnosticProbe.AUTHENTICATED_HTTPS) ?: return
         verifiedGateway.clear()
-        gatewayProbeRunning = true
-        updateDebugStartAvailability()
-        button.isEnabled = false
+        refreshDiagnosticButtons()
         status.setText(R.string.authenticated_probe_running)
         Thread({
-            val result = try {
-                probeApprovedHttpsThroughGatewayWithoutVpn(
+            var response: Int? = null
+            var fatal: Error? = null
+            try {
+                response = probeApprovedHttpsThroughGatewayWithoutVpn(
                     manager, network, packageManager, packageName, selected, config
-                ) { probeStillCurrent(generation, gatewayProbeGeneration.get(), isDestroyed) }
+                ) {
+                    diagnosticProbes.isStillCurrent(generation, isDestroyed)
+                }
             } catch (_: Exception) {
                 // Never display/log credentials, hostnames or exception details.
-                null
-            }
-            Handler(Looper.getMainLooper()).post {
-                gatewayProbeRunning = false
-                if (probeStillCurrent(generation, gatewayProbeGeneration.get(), isDestroyed)) {
-                    button.isEnabled = true
-                    if (result != null && selectedApp === selected && testConfiguration === config) {
+            } catch (error: Error) {
+                fatal = error
+            } finally {
+                // Even a stale or fatal probe releases the slot and re-enables the buttons.
+                val result = response
+                Handler(Looper.getMainLooper()).post {
+                    val completion = diagnosticProbes.finish(
+                        DiagnosticProbe.AUTHENTICATED_HTTPS, generation, isDestroyed)
+                    if (isDestroyed) return@post
+                    refreshDiagnosticButtons()
+                    if (completion == ProbeCompletion.CURRENT && result != null &&
+                        selectedApp === selected && testConfiguration === config) {
                         verifiedGateway.approve(selected, config, network)
                         recordDebugEvent(RestrictedDebugEvent.HTTPS_PREFLIGHT_PASSED)
                     } else {
                         recordDebugEvent(RestrictedDebugEvent.HTTPS_PREFLIGHT_FAILED)
                     }
-                    status.text = if (result == null) getString(R.string.authenticated_probe_failed)
-                        else getString(R.string.authenticated_probe_response, result)
+                    status.text = when {
+                        completion == ProbeCompletion.STALE -> getString(R.string.probe_cancelled)
+                        result == null -> getString(R.string.authenticated_probe_failed)
+                        else -> getString(R.string.authenticated_probe_response, result)
+                    }
                     updateDebugStartAvailability()
                 }
             }
+            fatal?.let { throw it }
         }, "BetterNet-AuthenticatedHttpsProbe").start()
     }
 

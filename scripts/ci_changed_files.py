@@ -43,7 +43,9 @@ def needs_heavy_validation(
     ).returncode:
         return True
 
-    result = _git(root, "diff", "--name-only", "-z", start, head)
+    # --no-renames lists both the removed and added path, so renaming a code
+    # file to Markdown cannot hide the code change from this gate.
+    result = _git(root, "diff", "--name-only", "-z", "--no-renames", start, head)
     if result.returncode:
         return True
     paths = [p for p in result.stdout.split(b"\0") if p]

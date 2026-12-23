@@ -10,7 +10,7 @@
 
 ## Current verified boundary
 
-The repository's default branch remains **pre-alpha**. Draft [PR #7](https://github.com/Eun-si123/BetterNet-App/pull/7) has substantial dormant single-app VPN, TLS/CONNECT, DNS/TCP, lifecycle and isolated gateway test development. Successful CI and localhost TLS tests do **not** prove that an Android app can browse through BetterNet. No physical A1 selected-app HTTPS completion, production relay deployment or general-purpose acceleration is verified. Do not count those as complete.
+The repository's default branch remains **pre-alpha**. It now contains the dormant single-app VPN, TLS/CONNECT, DNS/TCP, lifecycle and isolated gateway test development merged from [PR #7](https://github.com/Eun-si123/BetterNet-App/pull/7); debug activation of that path is still under review in open [PR #20](https://github.com/Eun-si123/BetterNet-App/pull/20). Successful CI and localhost TLS tests do **not** prove that an Android app can browse through BetterNet. No physical A1 selected-app HTTPS completion, production relay deployment or general-purpose acceleration is verified. Do not count those as complete.
 
 For implementation versus plans, use the [documentation hub](README.md) and [dated status ledger](STATUS.md). The [built-in sharing capability](FEATURE_MODULES.md) is an optional first-party BetterNet feature, **not** a separate DataNetShare install, mandatory API integration or currently implemented transfer. The [decision register](DECISIONS.md) distinguishes user-confirmed product choices from unresolved operational policy.
 

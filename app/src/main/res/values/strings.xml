@@ -75,4 +75,5 @@
   <string name="debug_copy_events">Copy this preview</string>
   <string name="debug_events_copied">Only the previewed event codes were copied. Clipboard content can be read by other apps.</string>
   <string name="debug_events_copy_failed">Clipboard access failed; events remain local to this process.</string>
+  <string name="probe_cancelled">Check cancelled because the selected app or test path changed. No VPN was started.</string>
 </resources>

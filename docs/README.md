@@ -1,6 +1,6 @@
 # BetterNet App documentation hub
 
-**Read this first.** BetterNet is an Android-first, modular Internet-capability product in **pre-alpha**. These documents are planning, engineering and verification references; a proposed capability is not evidence that it runs. `main` is deliberately more limited than the open implementation Draft PR.
+**Read this first.** BetterNet is an Android-first, modular Internet-capability product in **pre-alpha**. These documents are planning, engineering and verification references; a proposed capability is not evidence that it runs. `main` is deliberately limited: it carries the dormant A1 code merged from PR #7, but nothing activates it, and further activation work remains in open PR #20.
 
 ## Find what you need
 

@@ -41,12 +41,42 @@ class GatewayConfig:
 
     def allowed_target(self, authority: str):
         ip = ipaddress.ip_address(self.https_ip)
-        https_authority = f"[{ip}]:443" if ip.version == 6 else f"{ip}:443"
-        if authority == https_authority:
+        if ip.version == 6:
+            # Android may serialize an IPv6 CONNECT authority in full
+            # (uncompressed) form while Python compresses it. Compare the
+            # canonical address and port, not the literal text.
+            parsed = parse_ipv6_authority(authority)
+            if parsed is not None and parsed == (ip, 443):
+                return (str(ip), 443)
+        elif authority == f"{ip}:443":
             return (str(ip), 443)
         if authority == f"{self.dns_host}:853":
             return (str(ipaddress.ip_address(self.dns_ip)), 853)
         return None
+
+
+def parse_ipv6_authority(authority: str):
+    """Parse a bracketed IPv6 authority, returning (IPv6Address, port) or None.
+
+    Zoned literals (``%zone``) and unbracketed or malformed forms are rejected:
+    only one canonical address with an explicit decimal port is a valid target.
+    """
+    if not authority.startswith("["):
+        return None
+    end = authority.find("]")
+    if end < 0 or authority[end + 1:end + 2] != ":":
+        return None
+    literal = authority[1:end]
+    port_text = authority[end + 2:]
+    if not literal or "%" in literal:
+        return None
+    if not port_text.isascii() or not port_text.isdigit() or len(port_text) > 5:
+        return None
+    try:
+        address = ipaddress.IPv6Address(literal)
+    except ValueError:
+        return None
+    return (address, int(port_text))
 
 
 def read_request(tls: ssl.SSLSocket, deadline: float) -> bytes:
@@ -87,16 +117,52 @@ def authorize(request: bytes, config: GatewayConfig):
     return config.allowed_target(authority)
 
 
+def send_staged(peer: socket.socket, staged: bytearray) -> bool:
+    """Hand staged bytes to one peer; False means this tunnel cannot continue.
+
+    ``sendall`` cannot report how much of a timed-out write the kernel accepted,
+    so a peer that briefly stops reading would lose the unsent remainder. Only
+    the bytes the peer accepts are dropped from ``staged``; a short timeout
+    leaves the rest for the next writability check, and the caller's session
+    deadline still bounds a peer that never reads again.
+    """
+    peer.settimeout(0.5)
+    while staged:
+        try:
+            sent = peer.send(staged)
+        except socket.timeout:
+            return True
+        except OSError:
+            return False
+        if sent <= 0:
+            return False
+        del staged[:sent]
+    return True
+
+
 def relay(tls: ssl.SSLSocket, upstream: socket.socket):
     deadline = time.monotonic() + MAX_SESSION_SECONDS
     totals = {tls: 0, upstream: 0}
+    # Bytes already read from one peer that the other peer has not accepted yet,
+    # keyed by destination and never more than one 4 KiB chunk, so a slow or
+    # stalled peer cannot grow a queue: reading stops until it drains.
+    staged = {tls: bytearray(), upstream: bytearray()}
     client_read_open = True
+    client_eof_forwarded = False
     # One thread handles both directions; no unbounded queues or per-client workers.
     while time.monotonic() < deadline:
-        readers = [upstream, tls] if client_read_open else [upstream]
-        ready, _, _ = select.select(readers, [], [], 0.2)
-        if client_read_open and tls.pending() and tls not in ready:
+        readable = []
+        if client_read_open and not staged[upstream]:
+            readable.append(tls)
+        if not staged[tls]:
+            readable.append(upstream)
+        writable = [peer for peer in (upstream, tls) if staged[peer]]
+        ready, writing, _ = select.select(readable, writable, [], 0.2)
+        if client_read_open and tls.pending() and tls not in ready and not staged[upstream]:
             ready.append(tls)
+        for destination in writing:
+            if not send_staged(destination, staged[destination]):
+                return
         for source in ready:
             destination = upstream if source is tls else tls
             source.settimeout(0.5)
@@ -109,15 +175,22 @@ def relay(tls: ssl.SSLSocket, upstream: socket.socket):
                     return
                 # A client can finish its request without closing its read
                 # direction. Preserve the upstream response instead of
-                # discarding it at the first client-side EOF.
+                # discarding it at the first client-side EOF; its final request
+                # bytes are still sent below before upstream sees the half-close.
                 client_read_open = False
-                upstream.shutdown(socket.SHUT_WR)
                 continue
             totals[source] += len(chunk)
             if totals[source] > MAX_BYTES_PER_DIRECTION:
                 return
-            destination.settimeout(0.5)
-            destination.sendall(chunk)
+            staged[destination] += chunk
+            if not send_staged(destination, staged[destination]):
+                return
+        if not client_read_open and not client_eof_forwarded and not staged[upstream]:
+            try:
+                upstream.shutdown(socket.SHUT_WR)
+            except OSError:
+                return
+            client_eof_forwarded = True
 
 
 def handle_client(tls: ssl.SSLSocket, config: GatewayConfig):

@@ -308,6 +308,10 @@ internal class OfflineTcpHandshake(private val lifetimeMillis: Long = 15_000L) {
      * expires even if the peer never responds. Other read failures retire the
      * flow; a zero-byte read does not advance it. Clean EOF produces a FIN packet,
      * which must be acknowledged before the flow can finish; no VPN is created.
+     * This class does not own the tunnel: EOF never closes tunnelInput, because
+     * closing a TLS/TCP input stream tears down the whole caller-owned socket
+     * and would break a later client FIN's upstream half-close. The caller's
+     * onClose callback releases the socket once the flow truly finishes.
      */
     fun readTunnelResponse(tunnelInput: InputStream, mtu: Int, nowMillis: Long): ByteArray? =
         readTunnelResponse(tunnelInput, mtu) { nowMillis }
@@ -349,13 +353,10 @@ internal class OfflineTcpHandshake(private val lifetimeMillis: Long = 15_000L) {
         if (flow == null) return null
         if (read < 0) {
             // EOF closes only the gateway-to-client half, not the client's TCP
-            // half. Do not send a FIN if cleanup failed or state expired.
-            try {
-                tunnelInput.close()
-            } catch (failure: IOException) {
-                close()
-                throw failure
-            }
+            // half. Never close tunnelInput here: the caller owns the tunnel
+            // (closing an SSLSocket input stream closes the whole socket) and
+            // releases it through onClose after the client FIN is handled.
+            // Do not send a FIN if the flow expired or state is inconsistent.
             val fin = buildTcpFinAck(
                 current.destination, current.source,
                 current.destinationPort, current.sourcePort,
@@ -449,19 +450,18 @@ internal class OfflineTcpHandshake(private val lifetimeMillis: Long = 15_000L) {
      * own the tunnel or emit anything to TUN.
      *
      * Pending client payloads are rejected. A FIN|ACK may acknowledge the
-     * exact outstanding server response in the same packet; commit that ACK
-     * only after upstream half-close succeeds. Stale/partial ACKs cannot
-     * discard an unacknowledged response. A rejected FIN must not invoke the
-     * callback. On upstream failure, retire the flow without a misleading
-     * FIN ACK. Serialize all calls.
+     * exact outstanding server response, or a pending server FIN (one sequence
+     * number), in the same packet; commit that ACK only after upstream
+     * half-close succeeds. Stale/partial ACKs cannot discard an unacknowledged
+     * response. A rejected FIN must not invoke the callback. On upstream
+     * failure, retire the flow without a misleading FIN ACK. Serialize all calls.
      */
     fun acceptClientFin(
         packet: TunIngressResult.Packet, nowMillis: Long, halfCloseUpstream: () -> Unit,
     ): ByteArray? {
         expire(nowMillis)
         val current = flow ?: return null
-        if (!acked || clientHalfClosed || pendingClientPayload != null ||
-            serverFinPending) return null
+        if (!acked || clientHalfClosed || pendingClientPayload != null) return null
         val bytes = packet.bytes
         val header = parseTunPacketHeader(bytes, bytes.size) ?: return null
         if (header.protocol != 6 || header.source != current.source ||
@@ -471,8 +471,11 @@ internal class OfflineTcpHandshake(private val lifetimeMillis: Long = 15_000L) {
             header.transportHeaderBytes != 20 ||
             header.transportOffset + 20 != bytes.size) return null
         val offset = header.transportOffset
+        // A combined FIN|ACK may also acknowledge a pending server FIN; that
+        // FIN consumed one server sequence number before this client FIN arrived.
+        val serverFinConsumed = if (serverFinPending) 1 else 0
         val acknowledgedServerNext =
-            (current.serverNext + pendingResponseBytes) and 0xffff_ffffL
+            (current.serverNext + pendingResponseBytes + serverFinConsumed) and 0xffff_ffffL
         if ((bytes[offset + 12].toInt() and 15) != 0 ||
             (bytes[offset + 13].toInt() and 255) != 0x11 || // FIN | ACK only.
             read16(bytes, offset + 18) != 0 ||
@@ -491,11 +494,15 @@ internal class OfflineTcpHandshake(private val lifetimeMillis: Long = 15_000L) {
             throw failure
         }
         flow = current.copy(clientNext = next, serverNext = acknowledgedServerNext)
-        if (pendingResponseBytes != 0) {
+        if (pendingResponseBytes != 0 || serverFinPending) {
             pendingResponseBytes = 0
             pendingResponsePacket = null
             responseSentAt = -1L
             responseRetries = 0
+        }
+        if (serverFinPending) {
+            serverFinPending = false
+            serverHalfClosed = true
         }
         clientHalfClosed = true
         clientFinOriginalAck = acknowledgedServerNext

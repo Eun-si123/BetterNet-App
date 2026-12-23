@@ -25,6 +25,24 @@ class TestNettyBuildscriptClasspath(unittest.TestCase):
     def test_agp9_must_still_reject_unpatched_present_netty(self):
         self.assertTrue(check_versions(example("4.1.110.Final"), allow_no_netty=True))
 
+    def test_agp9_rejects_non_4_1_netty_versions(self):
+        for version in ("4.2.0.Final", "4.0.30.Final"):
+            with self.subTest(version=version):
+                self.assertTrue(check_versions(example(version), allow_no_netty=True))
+
+    def test_agp9_rejects_single_non_4_1_netty_line(self):
+        self.assertTrue(check_versions(
+            "+--- io.netty:netty-handler:4.2.0.Final (*)",
+            allow_no_netty=True,
+        ))
+
+    def test_mixed_patched_and_non_4_1_module_is_rejected(self):
+        report = example(PATCHED_VERSION) + "\n+--- io.netty:netty-common:4.0.30.Final (*)"
+        self.assertTrue(check_versions(report, allow_no_netty=True))
+
+    def test_unparseable_netty_reference_is_not_treated_as_absent(self):
+        self.assertTrue(check_versions("io.netty:netty-handler:", allow_no_netty=True))
+
     def test_unfixed_resolved_version_is_rejected(self):
         self.assertTrue(check_versions(example("4.1.110.Final")))
 

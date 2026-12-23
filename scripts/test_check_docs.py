@@ -63,6 +63,50 @@ class MarkdownLinkChecks(unittest.TestCase):
         (self.root / "docs" / "plan.md").write_text("[bad](missing%20file.md)\n")
         self.assertTrue(any("broken local link" in x for x in check(self.root)))
 
+    def test_broken_image_is_rejected(self):
+        (self.root / "docs" / "plan.md").write_text("![broken](missing.png)\n")
+        self.assertTrue(any(
+            "broken local link" in x and "missing.png" in x for x in check(self.root)))
+
+    def test_local_image_is_valid_and_non_local_images_are_ignored(self):
+        (self.root / "docs" / "ok.png").write_bytes(b"png")
+        (self.root / "docs" / "plan.md").write_text(
+            "![ok](ok.png) ![remote](https://example.org/x.png) "
+            "![anchor](#top) ![mail](mailto:a@example.org)\n"
+        )
+        self.assertEqual([], check(self.root))
+
+    def test_nested_image_link_checks_link_destination(self):
+        (self.root / "docs" / "ok.png").write_bytes(b"png")
+        (self.root / "docs" / "plan.md").write_text(
+            "[![alt](ok.png)](missing.md)\n"
+        )
+        problems = check(self.root)
+        self.assertEqual(1, len(problems))
+        self.assertIn("missing.md", problems[0])
+
+    def test_nested_image_link_checks_image_destination(self):
+        (self.root / "docs" / "target.md").write_text("OK\n")
+        (self.root / "docs" / "plan.md").write_text(
+            "[![alt](missing.png)](target.md)\n"
+        )
+        problems = check(self.root)
+        self.assertEqual(1, len(problems))
+        self.assertIn("missing.png", problems[0])
+
+    def test_nested_image_escape_is_rejected(self):
+        (self.root / "docs" / "plan.md").write_text(
+            "[![escape](../../secret.png)](missing.md)\n"
+        )
+        self.assertTrue(any("escapes repository" in x for x in check(self.root)))
+
+    def test_root_public_documents_are_checked(self):
+        (self.root / "TRADEMARK.md").write_text("[missing](docs/absent.md)\n")
+        (self.root / "AUTHORS.md").write_text("[missing](absent.md)\n")
+        problems = check(self.root)
+        self.assertTrue(any("TRADEMARK.md" in x for x in problems))
+        self.assertTrue(any("AUTHORS.md" in x for x in problems))
+
 
 if __name__ == "__main__":
     unittest.main()

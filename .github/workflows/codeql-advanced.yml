@@ -31,7 +31,14 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
-        run: python3 scripts/ci_changed_files.py
+        run: |
+          # Required branch contexts include all three real Analyze jobs and CodeQL.
+          # Skipping the matrix on PRs leaves those contexts pending indefinitely.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo 'heavy=true' >> "$GITHUB_OUTPUT"
+          else
+            python3 scripts/ci_changed_files.py
+          fi
   analyze:
     needs: change-scope
     if: needs.change-scope.outputs.heavy == 'true'
@@ -64,28 +71,19 @@ jobs:
           java-version: '17'
       - name: Validate Gradle wrapper
         if: matrix.language == 'java-kotlin'
-        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Configure Gradle cache
         if: matrix.language == 'java-kotlin'
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-provider: basic
           cache-read-only: true
       - name: Install Android SDK 36
         if: matrix.language == 'java-kotlin'
         shell: bash
-        run: |
-          set -euo pipefail
-          for cli in "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager; do
-            if [[ -x "$cli" ]]; then
-              "$cli" --install 'platforms;android-36' 'build-tools;35.0.0'
-              exit $?
-            fi
-          done
-          echo 'Android SDK command-line tools were not found' >&2
-          exit 1
+        run: bash scripts/ensure-ci-android-sdk.sh
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@776237d428f23fefc3d9e0fe1962921cbcd53e17 # v4
+        uses: github/codeql-action/init@ae92842b0e1a71cb1096410484456aebdbfe6541 # v4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -96,7 +94,7 @@ jobs:
           set -euo pipefail
           ./gradlew --no-daemon --max-workers=2 :app:assembleDebug
       - name: Analyze source and upload security results
-        uses: github/codeql-action/analyze@776237d428f23fefc3d9e0fe1962921cbcd53e17 # v4
+        uses: github/codeql-action/analyze@ae92842b0e1a71cb1096410484456aebdbfe6541 # v4
         with:
           category: '/language:${{ matrix.language }}'
 

@@ -75,4 +75,5 @@
   <string name="debug_copy_events">미리보기 내용 복사</string>
   <string name="debug_events_copied">미리 본 이벤트 코드만 복사했어. 클립보드는 다른 앱에서 읽을 수 있어.</string>
   <string name="debug_events_copy_failed">클립보드에 접근하지 못했어. 이벤트는 앱 메모리에만 남아 있어.</string>
+  <string name="probe_cancelled">선택한 앱 또는 테스트 경로가 변경되어 확인이 취소되었습니다. VPN은 시작되지 않았습니다.</string>
 </resources>
