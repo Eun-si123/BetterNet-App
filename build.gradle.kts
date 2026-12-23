@@ -2,5 +2,5 @@
 // Do not reintroduce unrelated direct buildscript constraints just to mask
 // old plugin transitive versions in GitHub's dependency graph.
 plugins {
-  id("com.android.application") version "9.5.3" apply false
+  id("com.android.application") version "9.6.0-rc01" apply false
 }
