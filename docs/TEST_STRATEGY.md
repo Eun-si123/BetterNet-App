@@ -74,6 +74,20 @@ direct Internet. Repeat on dual-stack and loss/delay, record Android version,
 SHA, exact expected/observed behavior and failure logs **without tokens**.
 If the test cannot run, report A1 as `NOT RUN (DEVICE)`, not `PASS`.
 
+## A1 owner re-test fixes (2026-12-28 draft)
+
+JVM regressions (local harness and hosted CI): a gateway-side I/O failure of
+one DNS or HTTPS flow is reported as `FLOW_FAILED` with its stage and the
+test continues; a TUN write failure, non-I/O revalidation failure or four
+consecutive failed flows still stop it (`RestrictedTestTunDispatcherTest`).
+Multi-A-record DNS answers grant every approved IP and drop unapproved ones
+from the delivered reply; EDNS padding options are accepted
+(`DnsDestinationBindingTest`). Failure text is redacted (`A1FailureDetailTest`,
+`RestrictedTestConfigurationTest`). Gateway tests cover repeated `--https-ip`,
+bounded timeout flags, a stalled client not blocking a second or reconnecting
+client, and refusal beyond `--max-clients`. Whether these remove the observed
+`WORKER_FAILED` is a device question: **re-test required**.
+
 ## A1 opt-in diagnostic privacy and lifecycle regression
 
 Check the debug-only View/Copy/Clear event UI. Only user-triggered preview

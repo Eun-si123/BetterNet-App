@@ -41,6 +41,7 @@ internal class RestrictedTunPump(
                 // An established TUN can outlive the original app identity,
                 // OS permission or underlying network. Fail before the next
                 // packet/gateway cycle rather than trusting activation-time state.
+                A1StageTrace.enter(A1FailureStage.REVALIDATION)
                 revalidate()
                 if (stopRequested.get() || !session.pumpOneCycle(nowMillis)) break
             }

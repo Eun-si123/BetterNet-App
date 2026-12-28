@@ -51,6 +51,7 @@ internal fun establishVerifiedDestinationTlsOnTunnel(
     destinationTlsFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
 ): SSLSocket {
     try {
+        A1StageTrace.enter(A1FailureStage.DESTINATION_TLS)
         require(isValidGatewayName(destinationName))
         require(destinationPort == 443 || destinationPort == 853)
         require(timeoutMs in 1..10_000)

@@ -116,4 +116,19 @@ class RestrictedDebugEventsTest {
         assertFalse(snapshot.contains("8388608"))
         assertFalse(snapshot.contains("192.168"))
     }
+
+    @Test fun failureDetailIsShownWithStageAndClearedWithTheLog() {
+        val log = RestrictedDebugEventJournal({ 100L })
+        val detail = A1FailureDetail.of(java.net.SocketTimeoutException("Gateway TCP connect timed out"),
+            A1FailureStage.GATEWAY_TCP)
+        log.record(RestrictedDebugEvent.START_ACCEPTED)
+        log.record(RestrictedDebugEvent.WORKER_FAILED, detail)
+        val snapshot = log.snapshot()
+        assertTrue(snapshot, snapshot.contains(
+            "+0s WORKER_FAILED [GATEWAY_TCP] SocketTimeoutException: Gateway TCP connect timed out"))
+        assertTrue(snapshot.contains("+0s START_ACCEPTED\n"))
+        assertSame(detail, log.lastFailure())
+        log.clear()
+        assertNull(log.lastFailure())
+    }
 }

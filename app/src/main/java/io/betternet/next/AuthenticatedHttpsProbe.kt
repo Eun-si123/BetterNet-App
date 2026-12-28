@@ -29,7 +29,7 @@ internal fun probeApprovedHttpsThroughGatewayWithoutVpn(
     )
     verify()
     return connectWithGatewayTcpFallback(
-        configuration.gatewayName, configuration.gatewayPort, 3_000,
+        configuration.gatewayName, configuration.gatewayPort, A1_GATEWAY_TIMEOUT_MS,
         lookup = { host -> withFreshRestrictedGatewayScope(verify) { network.getAllByName(host) } },
         dial = { address: InetSocketAddress, remaining: Int, tcpBudget: Int ->
             withFreshRestrictedGatewaySocketScope(verify) {

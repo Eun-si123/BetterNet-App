@@ -100,6 +100,7 @@ internal class RestrictedTunSession(
     fun pumpOneTunPacket(nowMillis: Long): Boolean = pumpOneTunPacket { nowMillis }
 
     internal fun pumpOneTunPacket(nowMillis: () -> Long): Boolean = guarded {
+        A1StageTrace.enter(A1FailureStage.TUN_IO)
         // Android supplies a bounded poll: an idle TUN must not monopolize
         // the owner thread or prevent cancellation and gateway scheduling.
         val readable = waitForReadable?.invoke() ?: true

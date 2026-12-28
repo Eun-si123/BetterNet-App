@@ -8,9 +8,9 @@ Public, Android-first application for usable everyday Internet on slow, unstable
 
 - Local network-state display, one launcher-visible app selection, and read-only VPN readiness.
 - Optional user-confirmed gateway TLS diagnostic and authenticated HTTPS HEAD diagnostic. These are separate from VPN activation; the gateway can observe destination metadata and probes may consume metered data.
-- A **debug-only** restricted A1 test start after recent successful authenticated diagnostic on the same Android Network, explicit OS VPN permission and a separate positive consent. Only the selected app, virtual DNS endpoint and one approved public HTTPS IP are in scope. Release starts refuse activation.
+- A **debug-only** restricted A1 test start after recent successful authenticated diagnostic on the same Android Network, explicit OS VPN permission and a separate positive consent. Only the selected app, the virtual DNS endpoint and the owner-approved public IPs (up to 8, e.g. every A record) of one test host are in scope. Release starts refuse activation.
 - A one-use memory-only activation handle, pinned app identity and underlying network, notification Stop, approximately 120-second stop request and an 8 MiB combined TUN packet budget (not a carrier data cap). No strict no-leak or exact wall-clock guarantee is claimed.
-- A bounded, local-memory debug event preview with explicit Copy/Clear; no automatic upload.
+- A bounded, local-memory debug event preview with explicit Copy/Clear; failure events carry the stage and a redacted exception summary (no token, host names or IPs). No automatic upload.
 - A loopback-by-default reference CONNECT gateway in [gateway/](gateway/README.md), for isolated tests. Binding one specific non-loopback address needs an explicit acknowledgement flag and is only for the owner's own Mini PC A1 test (DEC-027, [runbook](docs/A1_MINIPC_RUNBOOK.md)); it is not deployed.
 
 Physical A1 uses the owner's own Ubuntu Mini PC gateway and own phone (DEC-027). Only the owner runs that gateway, by hand and only during tests. Neither a successful build nor a diagnostic HEAD response proves browser traffic traversed the VPN.

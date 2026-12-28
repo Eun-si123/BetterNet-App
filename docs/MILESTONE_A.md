@@ -51,8 +51,10 @@ Network**; Android OS VPN preparation; a separate warning and positive button.
 The Intent carries a 64-character opaque, one-use, process-local handoff handle
 and **never** a credential, address list or user-selected app. The service
 rechecks Android permission, installed-app identity and network scope before
-foreground promotion and establishing exactly two host routes: virtual DNS and
-the independently approved public HTTPS IP. The TUN owner stops after about
+foreground promotion and establishing only single-host routes: virtual DNS and
+the independently approved public HTTPS IPs of one test host (up to 8, so a
+host with several A records works; DNS answers outside that list are removed
+before the app sees them). The TUN owner stops after about
 two minutes of monotonic runtime; notification Stop, app clear, revoke, network
 loss and service destruction request cancellation. No arbitrary destination,
 full-device route, on-demand module or persistent server is enabled.
@@ -91,10 +93,13 @@ of notification, STOP races, and actual route removal is still **NOT RUN**.
 In debug builds only, an explicit **View A1 debug events** UI permits users
 to review up to 64 predefined event codes and approximate process-relative
 seconds. Codes cover selection/config changes, HTTPS probe success/failure,
-service start refusal/acceptance, stop/revoke/timeout, worker termination
-and the limited TUN quota. No arbitrary strings, stack traces, hostnames, IP
-addresses, package names, bearer credentials or packet contents can enter the
-bounded memory-only ring. Process death discards it; the user may clear it.
+service start refusal/acceptance, stop/revoke/timeout, worker termination,
+per-flow gateway failures and the limited TUN quota. Failure events also
+carry a stage code (gateway DNS/TCP/TLS, CONNECT, destination TLS, DNS
+exchange, relay, TUN I/O, revalidation, setup) and the exception class and
+message, with the bearer credential, configured host names and every IP
+literal replaced before recording. No stack traces, package names, raw
+strings or packet contents can enter the bounded memory-only ring. Process death discards it; the user may clear it.
 There is **no automatic upload or clipboard write**. Only the user's separate
 Copy button puts the *previewed* text on the OS clipboard, whose contents
 may be visible to other apps. This is explicit in the preview warning.
@@ -175,7 +180,7 @@ A dormant A1 DNS-over-TLS response may echo the original QNAME with different
 ASCII letter case. RFC 4343 defines such names as equivalent. BetterNet now
 accepts **case-only** differences in a verified, outstanding DNS question while
 continuing to require exact transaction ID, label layout, QTYPE, QCLASS, and
-approved IP address. This avoids discarding valid normalized DNS answers and
+at least one approved IP address. This avoids discarding valid normalized DNS answers and
 does not permit unrelated questions, unauthenticated DNS, or a new gateway
 route. It is a pure offline correctness test, **not** real selected-app A1
 connectivity proof.

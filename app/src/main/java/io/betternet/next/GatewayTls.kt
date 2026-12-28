@@ -32,6 +32,7 @@ internal fun connectVerifiedGatewayTls(
                 tcpConnectBudgetMs ?: timeoutMs)
         })
     try {
+        A1StageTrace.enter(A1FailureStage.GATEWAY_TLS)
         val tls = establishVerifiedGatewayTls(socket, address, serverName,
             tlsFactory, remainingResponseTimeoutMs(deadline, System.nanoTime()))
         try {

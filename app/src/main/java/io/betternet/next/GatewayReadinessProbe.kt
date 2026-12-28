@@ -85,7 +85,7 @@ internal fun probePinnedGatewayTlsWithTcpBudget(
 ) {
     verify()
     connectWithGatewayTcpFallback(
-        gatewayName, gatewayPort, 3_000,
+        gatewayName, gatewayPort, A1_GATEWAY_TIMEOUT_MS,
         lookup = { host -> withFreshRestrictedGatewayScope(verify) { lookup(host) } },
         dial = { address, remaining, tcpBudget ->
             withFreshRestrictedGatewaySocketScope(verify) {

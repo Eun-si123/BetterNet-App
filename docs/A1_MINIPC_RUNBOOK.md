@@ -1,6 +1,10 @@
 # A1 physical test runbook: owner's Ubuntu Mini PC gateway + owner's phone
 
-**Status: preparation only. Nothing here has been run; A1 is NOT RUN.** This
+**Status: A1 NOT PASSED.** First owner attempt (2026-12-28): the full
+gateway check passed on mobile data, then every 2-minute test stopped with
+`WORKER_FAILED` within 4–8 s. The follow-up draft (see
+[STATUS](STATUS.md#a1-owner-device-attempt-2026-12-28)) shows the cause in
+the app and fixes likely causes; it needs a re-test. This
 runbook exists because of [DEC-027](DECISIONS.md) (2026-12-28): the owner
 chose their own Ubuntu Mini PC as the self-hosted gateway, reached through
 their existing router port forward, and their own daily phone (expected
@@ -20,9 +24,10 @@ session and record them in the report.
   Every request still needs the bearer token and can only reach the two
   configured destinations, but the [reference gateway](../gateway/README.md)
   is a small test component with **no independent security review** and no
-  rate limiting or logging.
-- It serves one client at a time; a scanner holding a connection can delay
-  your test by a few seconds (handshake and header waits are bounded at 3 s).
+  rate limiting. It logs one outcome line per session (no token or address).
+- It serves up to 8 clients at once (`--max-clients`) and refuses the rest;
+  a scanner holding connections uses slots until its 10 s handshake/header
+  timeouts end them.
 - The gateway process can read its TLS private key and sees which
   destinations the phone reaches. Run it as an unprivileged user, not root.
 - Mitigation: open the port only during a session, stop the gateway right
@@ -111,15 +116,26 @@ forward. A non-loopback `--bind` is refused unless
 
     python3 gateway/loopback_gateway.py \
       --cert ~/betternet-a1/cert.pem --key ~/betternet-a1/key.pem \
-      --https-ip DEST_IP --dns-host DOT_HOST --dns-ip DOT_IP \
+      --https-ip DEST_IP_1 --https-ip DEST_IP_2 --dns-host DOT_HOST --dns-ip DOT_IP \
       --bind LAN_IP --port LAN_PORT --allow-non-loopback-bind
 
-`DEST_IP` is the numeric public IP of the approved HTTPS destination
-(resolve it once, for example `dig +short A DEST_HOST`; a CDN may rotate it).
-`DOT_HOST`/`DOT_IP` are the DNS-over-TLS resolver name and IP the phone will
-use. Limits stay as on loopback: one client at a time, 1 KiB CONNECT header,
-2 MiB per direction and 30 s per tunnel. A heavy page may hit those limits;
-record that as an observation rather than raising limits.
+Give one `--https-ip` per A record of the test host (up to 8). Resolve them
+right before the session, for example `dig +short A example.com @8.8.8.8`
+(on 2026-12-28 that returned two IPs, `172.66.147.243` and `104.20.23.154`;
+a CDN may rotate them). Enter **the same list** in the app's *Website IPs*
+field, or tap *Look up IPs* and compare. `DOT_HOST`/`DOT_IP` are the
+DNS-over-TLS resolver the phone uses through the gateway (app default
+`dns.google`, so `--dns-host dns.google --dns-ip 8.8.8.8`); the names must
+match exactly or the gateway answers `403`.
+
+Defaults: 8 clients, 10 s handshake/header/upstream connect, 120 s and
+8 MiB per direction per tunnel, 1 KiB CONNECT header. Change them with
+`--max-clients`, `--handshake-timeout`, `--header-timeout`,
+`--connect-timeout`, `--session-seconds` and `--max-bytes` (bounded; see
+`--help`). Keep the terminal visible: each session prints one line such as
+`session 3: 200 dns relay ended: upstream_eof, up 180 B, down 412 B (0.6s)`
+or `session 4: 403 forbidden (bad token, header or target) (0.1s)`. Copy
+these lines into the report next to the app's debug log.
 
 **When not testing:** stop the gateway with Ctrl+C, then
 
@@ -132,8 +148,10 @@ token (`unset BETTERNET_TEST_GATEWAY_TOKEN`).
 ## 5. Phone checklist (A1)
 
 The Start button, about 120 s auto-stop and A1 debug events exist only in the
-debug build of open [PR #20](https://github.com/Eun-si123/BetterNet-App/pull/20),
-**not** on `main`. A `main` debug APK only has the two diagnostic probes.
+debug build of open [PR #20](https://github.com/Eun-si123/BetterNet-App/pull/20)
+and the follow-up re-test draft based on it, **not** on `main`. For the
+re-test use the follow-up draft's APK. A `main` debug APK only has the two
+diagnostic probes.
 
 1. **APK.** Open the Android CI run for the exact PR #20 head commit, download
    the `betternet-app-debug-<sha>` artifact (sign-in to GitHub required).
@@ -147,14 +165,17 @@ debug build of open [PR #20](https://github.com/Eun-si123/BetterNet-App/pull/20)
 3. Turn off any other VPN. Use mobile data if your router does not support
    NAT loopback (reaching your own public IP from home Wi-Fi often fails).
 4. **Select one app** (a non-critical browser).
-5. **Configure test path:** gateway hostname, `PUBLIC_PORT`, DNS TLS name,
-   destination hostname, destination numeric IP, token.
-6. **Probe:** "Check gateway TLS (no VPN)" must report identity verified; then
-   "Check authenticated HTTPS gateway path (no VPN)" must report an HTTP status.
-   A failure here usually means certificate, hostname, port forward or token.
-7. Grant Android VPN permission when asked.
-8. **Start** "Start 2-minute scoped VPN test (DEBUG)" within 60 s of the
-   successful authenticated probe.
+5. **Set up gateway:** *Gateway address* `GATEWAY_HOST:PUBLIC_PORT`,
+   *Access token*, *Test website* (default `example.com`) and *Website IPs*
+   (the same list as `--https-ip`). *Advanced* holds the DNS-over-TLS server
+   (default `dns.google`). Everything except the token is remembered.
+6. **Check:** *Check TLS* must show `TLS: OK`; then *Full check* must show an
+   HTTP status. On failure the screen shows the stage and a redacted error,
+   e.g. `GATEWAY_TLS: SSLHandshakeException: ...` (certificate or hostname),
+   `GATEWAY_TCP: ... timed out` (port forward or firewall), `GATEWAY_CONNECT:
+   ... HTTP 403` (token or IP list mismatch).
+7. *Allow VPN* and accept Android's dialog.
+8. **Start** *Start 2-min test* within 60 s of the successful full check.
 9. In the selected app, open `https://DEST_HOST/` in a fresh/private tab.
    Pass only if a **real page loads with a valid certificate**, not a cached
    copy or an error page.
@@ -164,8 +185,11 @@ debug build of open [PR #20](https://github.com/Eun-si123/BetterNet-App/pull/20)
 11. **Auto-stop:** after about 120 s (or 8 MiB of TUN traffic) the VPN key
     icon and BetterNet notification disappear, or press Stop. Confirm in
     Android Settings that no VPN is active.
-12. **Copy A1 debug events:** View A1 debug events, review the text, Copy, and
-    paste it into the test report. Clear the clipboard afterwards.
+12. **Copy the debug log:** *Debug log*, review the text, *Copy*, and paste it
+    into the test report with the gateway's session lines. `FLOW_FAILED`
+    lines are single flows that failed while the test kept running;
+    `WORKER_FAILED [STAGE] ...` says where the test stopped. The last error
+    is also shown under the Start button. Clear the clipboard afterwards.
 13. Stop the gateway and close the port (section 4). When finished with all
     sessions, remove BetterNet's VPN entry and uninstall the debug APK.
 

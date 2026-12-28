@@ -79,7 +79,8 @@ class GatewayReadinessProbeTest {
         )
         assertEquals(2, budgets.size)
         assertTrue("First address must leave time for an alternate",
-            budgets[0].first in 1..3000 && budgets[0].second in 250..1500 &&
+            budgets[0].first in 1..A1_GATEWAY_TIMEOUT_MS &&
+                budgets[0].second in 250..A1_GATEWAY_TIMEOUT_MS / 2 &&
                 budgets[0].second <= budgets[0].first)
         assertEquals("Last address can use the entire remaining TCP budget",
             budgets[1].first, budgets[1].second)

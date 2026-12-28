@@ -13,8 +13,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import io
-from loopback_gateway import (GatewayConfig, authorize, checked_bind_address, handle_client,
-                              parse_args, read_request, relay)
+from loopback_gateway import (GatewayConfig, GatewayLimits, authorize, checked_bind_address,
+                              handle_client, parse_args, read_request, relay, serve_loopback)
 
 TOKEN = "TestOnlyOpaqueToken0123456789"
 
@@ -158,7 +158,8 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(b"TEST", tls.recv(4))
             echo_thread.join(3)
             self.assertFalse(echo_thread.is_alive())
-            self.assertEqual([(("127.0.0.1", 443), 3)], destinations)
+            # The default upstream connect timeout (10 s) is configurable.
+            self.assertEqual([(("127.0.0.1", 443), 10.0)], destinations)
         finally:
             gateway_socket.close()
             upstream_peer.close()
@@ -553,6 +554,105 @@ class GatewayTests(unittest.TestCase):
             with self.subTest(host=invalid), self.assertRaises(ValueError):
                 GatewayConfig(TOKEN, "127.0.0.1", invalid, "127.0.0.1")
 
+    def test_every_configured_https_ip_is_allowed_and_nothing_else(self):
+        config = GatewayConfig(TOKEN, ("172.66.147.243", "104.20.23.154"), "dns.example", "127.0.0.1")
+        for ip in ("172.66.147.243", "104.20.23.154"):
+            with self.subTest(ip=ip):
+                self.assertEqual((ip, 443), authorize(self.request(f"{ip}:443"), config))
+        for authority in ("104.20.23.155:443", "172.66.147.243:80", "example.com:443"):
+            with self.subTest(authority=authority):
+                self.assertIsNone(authorize(self.request(authority), config))
+        self.assertEqual(("127.0.0.1", 853), authorize(self.request("dns.example:853"), config))
+        with self.assertRaises(ValueError):
+            GatewayConfig(TOKEN, (), "dns.example", "127.0.0.1")
+        with self.assertRaises(ValueError):
+            GatewayConfig(TOKEN, tuple(f"192.0.2.{i}" for i in range(9)), "dns.example", "127.0.0.1")
+        with self.assertRaises(ValueError):
+            GatewayConfig(TOKEN, ("192.0.2.1", "not-an-ip"), "dns.example", "127.0.0.1")
+
+
+class ConcurrentServeTests(unittest.TestCase):
+    """A real loopback listener: one stalled client must not block others."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.cert = str(Path(cls.tmp.name) / "cert.pem")
+        cls.key = str(Path(cls.tmp.name) / "key.pem")
+        subprocess.run([
+            "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+            "-nodes", "-keyout", cls.key, "-out", cls.cert, "-days", "1",
+            "-subj", "/CN=gateway.example", "-addext", "subjectAltName=DNS:gateway.example",
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def start(self, limits):
+        config = GatewayConfig(TOKEN, "127.0.0.1", "dns.example", "127.0.0.1")
+        ready = threading.Event()
+        address = []
+
+        def on_ready(sockname):
+            address.append(sockname)
+            ready.set()
+
+        def run():
+            with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):
+                serve_loopback(config, self.cert, self.key, 0, "127.0.0.1", limits, ready=on_ready)
+
+        threading.Thread(target=run, daemon=True).start()
+        self.assertTrue(ready.wait(5))
+        return address[0]
+
+    def tls_client(self, address):
+        context = ssl.create_default_context(cafile=self.cert)
+        raw = socket.create_connection(address, timeout=3)
+        tls = context.wrap_socket(raw, server_hostname="gateway.example")
+        tls.settimeout(3)
+        return tls
+
+    def forbidden(self, address):
+        with self.tls_client(address) as tls:
+            tls.sendall(b"CONNECT 192.0.2.1:443 HTTP/1.1\r\nHost: 192.0.2.1:443\r\n"
+                        b"Proxy-Authorization: Bearer " + TOKEN.encode() + b"\r\n\r\n")
+            return tls.recv(64)
+
+    def test_stalled_client_does_not_block_a_second_or_reconnecting_client(self):
+        address = self.start(GatewayLimits(header_timeout=5, max_clients=4))
+        stalled = self.tls_client(address)  # Handshakes, then never sends a header.
+        try:
+            started = time.monotonic()
+            self.assertTrue(self.forbidden(address).startswith(b"HTTP/1.1 403"))
+            self.assertLess(time.monotonic() - started, 2, "Second client waited behind the first")
+            # A client that disconnects and reconnects is served again.
+            self.assertTrue(self.forbidden(address).startswith(b"HTTP/1.1 403"))
+        finally:
+            stalled.close()
+
+    def test_clients_beyond_the_limit_are_refused_not_queued(self):
+        address = self.start(GatewayLimits(header_timeout=5, max_clients=1))
+        stalled = self.tls_client(address)
+        try:
+            time.sleep(0.2)
+            with self.assertRaises((ssl.SSLError, OSError)):
+                with self.tls_client(address) as extra:
+                    if not extra.recv(1):
+                        raise ConnectionResetError("closed by gateway")
+        finally:
+            stalled.close()
+        # The slot is released once the stalled client goes away.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                self.assertTrue(self.forbidden(address).startswith(b"HTTP/1.1 403"))
+                break
+            except (ssl.SSLError, OSError):
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.1)
+
 
 class BindAddressTests(unittest.TestCase):
     REQUIRED = ["--cert", "c.pem", "--key", "k.pem", "--https-ip", "127.0.0.1",
@@ -575,6 +675,23 @@ class BindAddressTests(unittest.TestCase):
     def test_non_loopback_bind_is_accepted_with_acknowledgement(self):
         args = self.parse_or_exit(["--bind", "192.168.0.10", "--allow-non-loopback-bind"])
         self.assertEqual(args.bind, "192.168.0.10")
+
+    def test_https_ip_repeats_and_limits_are_configurable_and_bounded(self):
+        args = self.parse_or_exit(["--https-ip", "104.20.23.154", "--session-seconds", "90",
+                                   "--connect-timeout", "15", "--max-clients", "4"])
+        self.assertEqual(["127.0.0.1", "104.20.23.154"], args.https_ip)
+        self.assertEqual(90, args.limits.session_seconds)
+        self.assertEqual(15, args.limits.connect_timeout)
+        self.assertEqual(4, args.limits.max_clients)
+        defaults = self.parse_or_exit([]).limits
+        self.assertEqual((10, 10, 10, 120, 16), (defaults.handshake_timeout, defaults.header_timeout,
+                                                 defaults.connect_timeout, defaults.session_seconds,
+                                                 defaults.backlog))
+        for extra in (["--session-seconds", "0"], ["--connect-timeout", "120"],
+                      ["--max-clients", "0"], ["--max-bytes", "1"], ["--backlog", "1000"],
+                      ["--https-ip", "not-an-ip"]):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                self.parse_or_exit(extra)
 
     def test_wildcard_broadcast_multicast_and_names_are_always_refused(self):
         for value in ("0.0.0.0", "255.255.255.255", "224.0.0.1", "localhost",

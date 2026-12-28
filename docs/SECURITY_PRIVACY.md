@@ -76,8 +76,14 @@ measurements. The user sees this limitation in the opt-in warning.
 - **No bearer credential in Intent:** an opaque, single-use process-memory
   handle retrieves the already chosen app and configuration. No token is
   logged or written to preferences; process death invalidates the grant.
+  The setup form remembers only the non-secret fields (gateway address,
+  test website, its IPs, DNS-over-TLS server) in app-private preferences.
+- **Redacted failure text:** debug failure events and probe results show the
+  failing stage plus exception class/message with the token, configured host
+  names and IP literals replaced (`A1FailureDetail`); the same line goes to
+  logcat in debug builds only.
 - **Exact scope:** the app's current UID/signers, absence of another visible
-  VPN, non-VPN network, approved public HTTPS IP and virtual DNS host routes
+  VPN, non-VPN network, approved public HTTPS IPs (one host, up to 8) and virtual DNS host routes
   are rechecked in the service. Android VPN consent is always revocable.
 - **Bounded rollback:** user Stop, selection clear, revoke, network loss,
   worker failure and a monotonic ~2-minute runtime cap request shutdown.
@@ -89,8 +95,10 @@ physical phone or deploy a gateway without an explicit test environment.
 
 ## Debug test-only local DNS address-family policy
 
-The explicit, selected-app A1 test routes **only one independently approved
-destination IP**. For that exact approved hostname alone, the unsupported
+The explicit, selected-app A1 test routes **only the independently approved
+destination IPs of one host** (one IP family, at most 8). DNS answers for that
+host that are not on the list are dropped from the reply before it reaches the
+app, so the app can only choose a routed, approved IP. For that exact approved hostname alone, the unsupported
 A/AAAA query gets a synthetic local **NOERROR/NODATA** reply so parallel
 browser DNS queries need not wait for a non-routed family. This is a
 **local policy decision**, not an assertion that the upstream authoritative

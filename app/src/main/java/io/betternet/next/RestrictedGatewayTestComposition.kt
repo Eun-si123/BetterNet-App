@@ -27,6 +27,7 @@ internal fun newDormantRestrictedGatewayDispatcher(
     nextServerIsn: () -> Long = { SecureRandom().nextInt().toLong() and 0xffff_ffffL },
     gatewayTlsFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
     dnsTlsFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
+    onFlowFailure: (Throwable, A1FailureStage?) -> Unit = { _, _ -> },
 ): RestrictedTestTunDispatcher {
     // Configuration is an owner-approved test allowlist, not derived from DNS.
     require(isValidGatewayName(gatewayName) && gatewayPort in 1..65535)
@@ -68,6 +69,7 @@ internal fun newDormantRestrictedGatewayDispatcher(
                             gatewayTlsFactory, dnsTlsFactory, bindToUnderlyingNetwork,
                             elapsedRealtimeMillis,
                             tcpConnectBudgetMs = tcpBudget,
+                            allowedTestAddresses = plan.allowedHttpsAddresses,
                         )
                     },
                 )
@@ -92,5 +94,6 @@ internal fun newDormantRestrictedGatewayDispatcher(
                 },
             )
         },
+        onFlowFailure = onFlowFailure,
     )
 }

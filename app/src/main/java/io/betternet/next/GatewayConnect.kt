@@ -90,6 +90,7 @@ private fun connectAuthenticatedTestTunnelAuthority(
         tcpConnectBudgetMs = tcpConnectBudgetMs,
     )
     try {
+        A1StageTrace.enter(A1FailureStage.GATEWAY_CONNECT)
         remainingResponseTimeoutMs(deadlineNanos, System.nanoTime())
         val authority = "$authorityHost:$destinationPort"
         val request = "CONNECT $authority HTTP/1.1\r\n" +
@@ -121,7 +122,10 @@ private fun connectAuthenticatedTestTunnelAuthority(
                 val lines = String(header.toByteArray(), StandardCharsets.US_ASCII)
                     .dropLast(4).split("\r\n")
                 if (!lines[0].matches(Regex("HTTP/1\\.1 200(?: [ -~]*)?"))) {
-                    throw IOException("Gateway CONNECT rejected")
+                    // Only the numeric status is echoed; e.g. 403 = token or
+                    // target not allowed by the gateway, 502 = upstream failed.
+                    val status = Regex("HTTP/1\\.[01] ([0-9]{3})").find(lines[0])?.groupValues?.get(1)
+                    throw IOException("Gateway CONNECT rejected: HTTP ${status ?: "(malformed status)"}")
                 }
                 for (line in lines.drop(1)) {
                     val colon = line.indexOf(':')

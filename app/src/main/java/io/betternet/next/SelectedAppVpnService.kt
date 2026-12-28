@@ -56,9 +56,16 @@ class SelectedAppVpnService : VpnService() {
         },
     )
 
-    private fun recordDebugEvent(event: RestrictedDebugEvent) {
+    // Set for the lifetime of one debug test; only used to redact error text.
+    @Volatile private var debugConfiguration: RestrictedTestConfiguration? = null
+
+    private fun recordDebugEvent(event: RestrictedDebugEvent, failure: Throwable? = null,
+                                 stage: A1FailureStage? = null) {
+        val detail = failure?.let { error ->
+            debugConfiguration?.failureDetail(error, stage) ?: A1FailureDetail.of(error, stage)
+        }
         RestrictedDebugEvents.record(
-            applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0, event,
+            applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0, event, detail,
         )
     }
 
@@ -322,7 +329,10 @@ class SelectedAppVpnService : VpnService() {
                     null -> RestrictedDebugEvent.WORKER_TERMINATED
                     is RestrictedTunByteBudgetExceeded -> RestrictedDebugEvent.TUN_BUDGET_EXCEEDED
                     else -> RestrictedDebugEvent.WORKER_FAILED
-                }
+                },
+                // Runs on the owner thread: its last stage is where it stopped.
+                failure = error.takeIf { it !is RestrictedTunByteBudgetExceeded },
+                stage = A1StageTrace.last() ?: A1FailureStage.TUN_SETUP,
             )
             // Even an unexpected pump failure must not leave a future
             // foreground service running without an owned TUN. The callback
@@ -423,6 +433,9 @@ class SelectedAppVpnService : VpnService() {
                 )
             },
             elapsedRealtimeMillis = SystemClock::elapsedRealtime,
+            onFlowFailure = { failure, stage ->
+                recordDebugEvent(RestrictedDebugEvent.FLOW_FAILED, failure, stage)
+            },
         )
     }
 
@@ -483,18 +496,19 @@ class SelectedAppVpnService : VpnService() {
                 // The owner-loop deadline alone cannot interrupt a blocking
                 // Android DNS call; no new session can rearm this watchdog.
                 debugStopWatchdog.arm()
+                debugConfiguration = session.configuration
                 // This revalidates Android preparation, selected UID/signers,
                 // other VPN visibility and the selected network, then promotes
                 // foreground before opening any restricted selected-app TUN.
                 activateExplicitRestrictedTestTun(
                     session.ticket, manager, underlying,
-                    session.app, session.configuration, timeoutMs = 3_000,
+                    session.app, session.configuration, timeoutMs = A1_GATEWAY_TIMEOUT_MS,
                 )
                 recordDebugEvent(RestrictedDebugEvent.START_ACCEPTED)
                 return START_NOT_STICKY
-            } catch (_: Exception) {
-                // No token, selected package, destination or exception is logged.
-                recordDebugEvent(RestrictedDebugEvent.START_REFUSED)
+            } catch (failure: Exception) {
+                // Only the redacted class/message summary is kept (see A1FailureDetail).
+                recordDebugEvent(RestrictedDebugEvent.START_REFUSED, failure, A1FailureStage.TUN_SETUP)
                 debugStopWatchdog.cancel()
                 android.util.Log.w("BetterNet", "Restricted debug activation refused")
             }
@@ -736,9 +750,11 @@ internal fun <T> connectWithGatewayTcpFallback(
 ): T {
     require(timeoutMs in 1..10_000) { "Gateway timeout must be bounded" }
     val deadline = nowNanos() + timeoutMs * 1_000_000L
+    A1StageTrace.enter(A1FailureStage.GATEWAY_DNS)
     val addresses = resolveGatewayAddresses(hostname, port, lookup)
     var lastFailure: IOException? = null
     for ((index, address) in addresses.withIndex()) {
+        A1StageTrace.enter(A1FailureStage.GATEWAY_TCP)
         val remaining = deadline - nowNanos()
         if (remaining <= 0L) break
         val attemptTimeout = ((remaining / 1_000_000L) +
@@ -770,10 +786,18 @@ internal data class RestrictedTestTunPlan(
     val virtualDnsAddress: InetAddress,
     val allowedHttpsAddress: InetAddress,
     val mtu: Int,
+    /** Other owner-approved IPs of the SAME test host (its remaining A/AAAA records). */
+    val additionalHttpsAddresses: List<InetAddress> = emptyList(),
 ) {
+    /** Every approved HTTPS IP, each routed as a single-host route. */
+    val allowedHttpsAddresses: List<InetAddress> get() = listOf(allowedHttpsAddress) + additionalHttpsAddresses
+
     init {
         require(mtu in 1280..9000) { "Test TUN MTU must be bounded" }
-        val addresses = listOf(clientAddress, virtualDnsAddress, allowedHttpsAddress)
+        require(additionalHttpsAddresses.size < DnsDestinationBinding.MAX_ANSWERS) {
+            "Too many approved test IPs"
+        }
+        val addresses = listOf(clientAddress, virtualDnsAddress) + allowedHttpsAddresses
         require(addresses.all { it.address.size == clientAddress.address.size }) {
             "Test TUN routes must use one IP family"
         }
@@ -802,7 +826,7 @@ internal fun applyRestrictedTestTunPlan(
     val prefix = plan.clientAddress.address.size * 8
     addAddress(plan.clientAddress, prefix)
     addRoute(plan.virtualDnsAddress, prefix)
-    addRoute(plan.allowedHttpsAddress, prefix)
+    for (address in plan.allowedHttpsAddresses) addRoute(address, prefix)
     addDnsServer(plan.virtualDnsAddress)
     setMtu(plan.mtu)
 }

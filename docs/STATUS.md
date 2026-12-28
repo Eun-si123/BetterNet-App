@@ -48,7 +48,7 @@ after it merged (#58 states it contains both the wrapper/Kotlin checksums of
 | Milestone | Status | Missing acceptance proof |
 | --- | --- | --- |
 | A0 — Android foundation | PARTIAL | Physical install/UI and no-implicit-VPN |
-| A1 — selected-app real HTTPS | NOT RUN (DEVICE) | Approved gateway, actual browser HTTPS reply, unrelated app not captured, Stop/revoke/timeout |
+| A1 — selected-app real HTTPS | NOT PASSED — first device attempt FAIL 2026-12-28 ([details](#a1-owner-device-attempt-2026-12-28)); re-test NOT RUN | Actual browser HTTPS reply, unrelated app not captured, Stop/revoke/timeout |
 | A2 — measurable network improvement | NOT RUN | Matched repeated OFF/ON workload in good and impaired networks |
 | A3 — adaptive paths and fallback | PLANNED | User-controlled decision, failure behavior and non-regression |
 | Built-in sharing and optional modules | PLANNED | Permission, compatibility and data integrity checks |
@@ -57,6 +57,44 @@ after it merged (#58 states it contains both the wrapper/Kotlin checksums of
 
 The 2026-12-22 merges were documentation, toolchain/dependency, CI-script and
 unit-tested app/gateway fixes; none changes the milestone statuses above.
+
+## A1 owner device attempt (2026-12-28)
+
+**Result: FAIL (A1 not passed).** Owner's phone on mobile data, owner's Mini
+PC gateway (NAT-PMP port 59443), PR #20 debug APK (`abd79ee`) with PR #71's
+`--bind`. Observed on the device: `HTTPS_PREFLIGHT_PASSED` (real
+authenticated HEAD through the gateway); after Start, `WORKER_FAILED`
+within 4–8 s on every attempt. The app recorded no cause.
+
+Diagnosis from code (no device logs existed; confidence: likely, not proven):
+
+1. Any gateway-side I/O error on one DNS or HTTPS flow stopped the whole
+   worker (the dispatcher rethrew it), so one slow or refused flow was fatal.
+2. The gateway served one client at a time with `listen(1)` and held that
+   client for up to 30 s; a second app dial during a relay would stall in
+   TLS until the app's 3 s budget expired.
+3. The app gave each gateway transaction 3 s (TCP, TLS, CONNECT and inner
+   TLS), and the gateway 3 s for handshake, header and upstream connect —
+   tight for mobile data to a home gateway plus the gateway's own upstream.
+4. The DNS binding accepted exactly one answer. `example.com` returns two A
+   records via 8.8.8.8 (`172.66.147.243`, `104.20.23.154`), so no DNS reply
+   ever reached the browser; padded EDNS replies were also rejected.
+5. A `--dns-host` that differs from the app's DNS server gets `403`, which
+   (by 1) was also fatal and invisible.
+
+The 4–8 s timing fits 4 → Android resolver retry → 2/3 → 1, but only a
+re-test can say which happened. Socket protection and binding are applied
+before every gateway connect; nothing found there.
+
+Follow-up draft PR (based on PR #20 head with PR #71 merged): per-flow
+failures are reported as `FLOW_FAILED` and the test continues (four in a row
+still stop it); `WORKER_FAILED`/`FLOW_FAILED`/`START_REFUSED` and probe
+failures show the stage and a redacted exception summary; app budget 8 s;
+gateway threaded with 8 clients, backlog 16 and 10 s timeouts (flags);
+multi-IP allowlist for one host in app and gateway; simpler setup screen.
+JVM (382) and gateway (22) tests PASS locally for that draft; its hosted CI
+result is recorded on the PR. **A1 re-test: NOT RUN.** CI green is not
+device evidence.
 
 ## Verified main evidence (2026-12-22 KST, `main` at `5d22549`)
 
