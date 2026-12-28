@@ -608,6 +608,7 @@ class ConcurrentServeTests(unittest.TestCase):
 
     def tls_client(self, address):
         context = ssl.create_default_context(cafile=self.cert)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         raw = socket.create_connection(address, timeout=3)
         tls = context.wrap_socket(raw, server_hostname="gateway.example")
         tls.settimeout(3)
