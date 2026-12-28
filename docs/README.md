@@ -18,6 +18,7 @@
 | What must be tested before claiming success? | [Verification strategy](TEST_STRATEGY.md) | QA, release reviewers |
 | How are gateways/volunteers operated? | [Server and node policy](SERVER_NODES.md) | Future operators |
 | What has the owner decided, and what remains open? | [Decision register](DECISIONS.md) | Everyone |
+| How does the owner run the physical A1 test (Mini PC gateway + phone)? | [A1 Mini PC runbook](A1_MINIPC_RUNBOOK.md) | Owner/tester |
 
 For first-time repo contributors also read [AGENTS.md](../AGENTS.md) and [the project README](../README.md).
 

@@ -28,7 +28,7 @@ Review rules, moderator identities, appeal mechanisms, directory hosts, credenti
 
 ## Before first **authorized** remote gateway pilot
 
-1. Choose a **separately approved** machine and independently controlled test destination; no personal home server or credentials inferred from project history.
+1. Choose a **separately approved** machine and independently controlled test destination; no personal home server or credentials inferred from project history. (The owner explicitly chose their own Mini PC for A1 sessions only, DEC-027; that choice covers nothing else.)
 2. Define exposure/network ports, dedicated account/container boundary, TLS identity, role and exact allowed destinations, quotas, client credentials and log retention.
 3. Verify localhost tests, TLS auth failure, malformed CONNECT, unauthorized target, quota, memory exhaustion, loss of network, restart, revocation and stop/rollback in isolation.
 4. On the approved test node, repeat with a real Android selected app, non-captured app and genuine response; log exact evidence under [test strategy](TEST_STRATEGY.md). Use reversible firewall rules and no unrestricted wildcard access.
