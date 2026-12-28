@@ -12,7 +12,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from loopback_gateway import GatewayConfig, authorize, handle_client, read_request, relay
+import io
+from loopback_gateway import (GatewayConfig, authorize, checked_bind_address, handle_client,
+                              parse_args, read_request, relay)
 
 TOKEN = "TestOnlyOpaqueToken0123456789"
 
@@ -550,6 +552,35 @@ class GatewayTests(unittest.TestCase):
                         "dns.-example", "dns.example-"):
             with self.subTest(host=invalid), self.assertRaises(ValueError):
                 GatewayConfig(TOKEN, "127.0.0.1", invalid, "127.0.0.1")
+
+
+class BindAddressTests(unittest.TestCase):
+    REQUIRED = ["--cert", "c.pem", "--key", "k.pem", "--https-ip", "127.0.0.1",
+                "--dns-host", "dns.example", "--dns-ip", "127.0.0.1"]
+
+    def parse_or_exit(self, extra):
+        with patch("sys.stderr", io.StringIO()):
+            return parse_args(self.REQUIRED + extra)
+
+    def test_default_bind_stays_loopback(self):
+        self.assertEqual(self.parse_or_exit([]).bind, "127.0.0.1")
+        self.assertEqual(checked_bind_address("127.0.0.1", False), "127.0.0.1")
+
+    def test_non_loopback_bind_is_refused_without_acknowledgement(self):
+        with self.assertRaises(SystemExit):
+            self.parse_or_exit(["--bind", "192.168.0.10"])
+        with self.assertRaises(ValueError):
+            checked_bind_address("192.168.0.10", False)
+
+    def test_non_loopback_bind_is_accepted_with_acknowledgement(self):
+        args = self.parse_or_exit(["--bind", "192.168.0.10", "--allow-non-loopback-bind"])
+        self.assertEqual(args.bind, "192.168.0.10")
+
+    def test_wildcard_broadcast_multicast_and_names_are_always_refused(self):
+        for value in ("0.0.0.0", "255.255.255.255", "224.0.0.1", "localhost",
+                      "gateway.example", "::1", "192.168.0.10 "):
+            with self.subTest(bind=value), self.assertRaises(SystemExit):
+                self.parse_or_exit(["--bind", value, "--allow-non-loopback-bind"])
 
 
 if __name__ == "__main__":

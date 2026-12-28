@@ -11,9 +11,9 @@ Public, Android-first application for usable everyday Internet on slow, unstable
 - A **debug-only** restricted A1 test start after recent successful authenticated diagnostic on the same Android Network, explicit OS VPN permission and a separate positive consent. Only the selected app, virtual DNS endpoint and one approved public HTTPS IP are in scope. Release starts refuse activation.
 - A one-use memory-only activation handle, pinned app identity and underlying network, notification Stop, approximately 120-second stop request and an 8 MiB combined TUN packet budget (not a carrier data cap). No strict no-leak or exact wall-clock guarantee is claimed.
 - A bounded, local-memory debug event preview with explicit Copy/Clear; no automatic upload.
-- A loopback-only reference CONNECT gateway in [gateway/](gateway/README.md), for isolated tests. It cannot serve a remote Android phone as-is. Do not expose it by changing its bind address.
+- A loopback-by-default reference CONNECT gateway in [gateway/](gateway/README.md), for isolated tests. Binding one specific non-loopback address needs an explicit acknowledgement flag and is only for the owner's own Mini PC A1 test (DEC-027, [runbook](docs/A1_MINIPC_RUNBOOK.md)); it is not deployed.
 
-The owner selected a separate A1 test server. A specific authorized gateway, independent test origin and Android handset remain undecided. Do not activate a physical test until these are approved. Neither a successful build nor a diagnostic HEAD response proves browser traffic traversed the VPN.
+Physical A1 uses the owner's own Ubuntu Mini PC gateway and own phone (DEC-027). Only the owner runs that gateway, by hand and only during tests. Neither a successful build nor a diagnostic HEAD response proves browser traffic traversed the VPN.
 
 ## Build
 

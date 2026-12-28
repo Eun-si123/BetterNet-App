@@ -31,7 +31,7 @@ These are criteria, **not a claim that tests currently exist**. Do not infer any
 
 ## First physical Android A1 test procedure (do not run without approved endpoint)
 
-1. Record device model, Android build, source SHA, debug/signature identity, selected app package/version, exact test URL and separately approved gateway address/trust mode. The tests must avoid personal server infrastructure unless explicitly authorized.
+1. Record device model, Android build, source SHA, debug/signature identity, selected app package/version, exact test URL and separately approved gateway address/trust mode. The tests must avoid personal server infrastructure unless explicitly authorized (DEC-027 authorizes only the owner's own Mini PC gateway and phone for A1; see the [runbook](A1_MINIPC_RUNBOOK.md)).
 2. Capture a baseline without BetterNet: selected browser loads an independently verifiable HTTPS response; one unrelated app uses its normal path. Record DNS, TCP or HTTP/3 behavior actually used.
 3. Explicitly select **one** app, choose supported non-VPN Android network, inspect cost/privacy policy, request OS VPN permission, and start supported scoped route. Verify owned TUN and gateway protection before treating any packet as routed.
 4. Repeat the same endpoint request with BetterNet, verify source/destination response and successful browser display, independent upstream auth and certificate identity. Confirm a different app's traffic did not enter BetterNet.
