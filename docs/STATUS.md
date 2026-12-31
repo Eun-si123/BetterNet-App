@@ -121,7 +121,7 @@ PASS/FAIL/NOT RUN, and whether any traffic or credential left the device.
 Never infer a released feature from a Draft PR or a network speedup from a
 successful parser/localhost unit test.
 
-## Integration and governance
+## Integration and governance (2026-12-02)
 
 A1 integration history: before main `9775f8e`, PR #7 and #18 had merge
 conflicts; both are now merged (#18 as `44a3fd1`, #7 squashed as `afcb924`),
