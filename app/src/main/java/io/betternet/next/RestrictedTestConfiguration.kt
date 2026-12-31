@@ -12,10 +12,13 @@ internal class RestrictedTestConfiguration(
     val gatewayPort: Int,
     val dnsServerName: String,
     val approvedHost: String,
-    numericApprovedIp: String,
+    numericApprovedIps: String,
     val bearerToken: String,
 ) {
-    val approvedAddress: InetAddress = parseNumericApprovedAddress(numericApprovedIp)
+    /** Every owner-approved IP of [approvedHost], e.g. all of its A records.
+     * Comma- or space-separated numeric literals, one IP family, at most 8. */
+    val approvedAddresses: List<InetAddress> = parseNumericApprovedAddresses(numericApprovedIps)
+    val approvedAddress: InetAddress get() = approvedAddresses.first()
 
     init {
         require(isValidGatewayName(gatewayName)) { "Invalid gateway name" }
@@ -27,7 +30,7 @@ internal class RestrictedTestConfiguration(
         }) { "Invalid gateway credential" }
         // An owner-approved public test destination must not be an accidental
         // private-network proxy. The gateway enforces its own allowlist too.
-        require(isPublicTestDestination(approvedAddress)) {
+        require(approvedAddresses.all(::isPublicTestDestination)) {
             "A public test destination is required"
         }
         // Validate against the exact TUN addresses before accepting the config.
@@ -44,7 +47,7 @@ internal class RestrictedTestConfiguration(
         val dns = client.copyOf().apply { this[lastIndex] = 1 }
         return RestrictedTestTunPlan(
             InetAddress.getByAddress(client), InetAddress.getByAddress(dns),
-            approvedAddress, 1280
+            approvedAddress, 1280, approvedAddresses.drop(1)
         )
     }
 
@@ -52,6 +55,47 @@ internal class RestrictedTestConfiguration(
     override fun toString(): String =
         "RestrictedTestConfiguration(gateway=$gatewayName:$gatewayPort, " +
             "destination=$approvedHost, credential=[redacted])"
+}
+
+/** Parse "host:port" (port defaults to 443); null when either part is invalid. */
+internal fun parseGatewayAddress(value: String): Pair<String, Int>? {
+    val colon = value.lastIndexOf(':')
+    val host = if (colon < 0) value else value.substring(0, colon)
+    val port = if (colon < 0) 443 else value.substring(colon + 1).let { text ->
+        if (text.length in 1..5 && text.all(Char::isDigit)) text.toInt() else return null
+    }
+    return if (isValidGatewayName(host) && port in 1..65535) host to port else null
+}
+
+/** Same rule the configuration and gateway apply to the bearer token. */
+internal fun isValidTestToken(token: String): Boolean = token.length in 16..256 && token.all {
+    it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_'
+}
+
+/** A shareable failure summary with this configuration's credential and names removed. */
+internal fun RestrictedTestConfiguration.failureDetail(
+    failure: Throwable, stage: A1FailureStage?,
+): A1FailureDetail = A1FailureDetail.of(
+    failure, stage, secrets = listOf(bearerToken),
+    hostNames = listOf(gatewayName, dnsServerName, approvedHost),
+)
+
+/** Per-attempt budget for one gateway transaction (TCP, TLS, CONNECT, inner
+ * TLS / DNS answer). Cellular to a home gateway can need several seconds;
+ * the DNS-over-TLS exchange gets its own budget of the same size. */
+internal const val A1_GATEWAY_TIMEOUT_MS = 8_000
+
+private fun parseNumericApprovedAddresses(value: String): List<InetAddress> {
+    val parts = value.split(',', ' ', '\n', '\t').filter { it.isNotEmpty() }
+    require(parts.size in 1..DnsDestinationBinding.MAX_ANSWERS) {
+        "Between 1 and ${DnsDestinationBinding.MAX_ANSWERS} destination IPs are required"
+    }
+    val addresses = parts.map(::parseNumericApprovedAddress)
+    require(addresses.distinct().size == addresses.size) { "Duplicate destination IP" }
+    require(addresses.all { it.address.size == addresses[0].address.size }) {
+        "Destination IPs must use one IP family"
+    }
+    return addresses
 }
 
 /** Only numeric IPv4/IPv6 literals are accepted; no DNS lookup for an IP allowlist. */

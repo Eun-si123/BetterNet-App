@@ -1,7 +1,13 @@
-"""Opt-in, loopback-only reference CONNECT gateway for isolated A1 testing.
+"""Opt-in reference CONNECT gateway for isolated A1 testing.
 
-No public bind, automatic deployment, DNS lookup, or general-purpose proxying.
-A real deployment needs a separate security review and operator approval.
+Binds 127.0.0.1 by default. A specific non-loopback IPv4 address (the owner's
+A1 Mini PC, DEC-027) needs an explicit acknowledgement flag. No wildcard bind,
+automatic deployment, DNS lookup, or general-purpose proxying.
+
+Each client runs on its own thread, up to --max-clients at once; extra clients
+are closed immediately instead of queueing behind a long relay. One line per
+session goes to stderr with an outcome code only: never the bearer token,
+request text or peer address.
 """
 
 import argparse
@@ -9,23 +15,55 @@ import hmac
 import ipaddress
 import os
 import re
+import itertools
 import select
 import socket
 import ssl
+import sys
+import threading
 import time
 from dataclasses import dataclass, field
 
 MAX_HEADER = 1024
-MAX_BYTES_PER_DIRECTION = 2 * 1024 * 1024
-MAX_SESSION_SECONDS = 30
+# Defaults; each is overridable within the bounds in GatewayLimits.
+MAX_BYTES_PER_DIRECTION = 8 * 1024 * 1024
+MAX_SESSION_SECONDS = 120
+MAX_HTTPS_IPS = 8
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{16,256}\Z", re.ASCII)
 HOST_PATTERN = re.compile(r"(?=.{1,253}\Z)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\Z", re.ASCII)
 
 
 @dataclass(frozen=True)
+class GatewayLimits:
+    """Per-session bounds. Defaults suit one phone on cellular; all are capped."""
+    handshake_timeout: float = 10.0
+    header_timeout: float = 10.0
+    connect_timeout: float = 10.0
+    session_seconds: float = MAX_SESSION_SECONDS
+    max_bytes_per_direction: int = MAX_BYTES_PER_DIRECTION
+    max_clients: int = 8
+    backlog: int = 16
+
+    def __post_init__(self):
+        for name in ("handshake_timeout", "header_timeout", "connect_timeout"):
+            if not 0.1 <= getattr(self, name) <= 60:
+                raise ValueError(f"{name} must be within 0.1..60 seconds")
+        if not 1 <= self.session_seconds <= 600:
+            raise ValueError("session_seconds must be within 1..600")
+        if not 4096 <= self.max_bytes_per_direction <= 64 * 1024 * 1024:
+            raise ValueError("max_bytes_per_direction must be within 4 KiB..64 MiB")
+        if not 1 <= self.max_clients <= 64:
+            raise ValueError("max_clients must be within 1..64")
+        if not 1 <= self.backlog <= 128:
+            raise ValueError("backlog must be within 1..128")
+
+
+@dataclass(frozen=True)
 class GatewayConfig:
     token: str = field(repr=False)
-    https_ip: str
+    # One numeric IP, or a sequence of up to MAX_HTTPS_IPS, all serving the
+    # same approved HTTPS host (e.g. every A record of example.com).
+    https_ip: object
     dns_host: str
     dns_ip: str
 
@@ -36,20 +74,24 @@ class GatewayConfig:
                 any(len(label) > 63 or label.startswith("-") or label.endswith("-")
                     for label in self.dns_host.split("."))):
             raise ValueError("Invalid DNS TLS hostname")
-        ipaddress.ip_address(self.https_ip)
+        values = (self.https_ip,) if isinstance(self.https_ip, str) else tuple(self.https_ip)
+        if not 1 <= len(values) <= MAX_HTTPS_IPS:
+            raise ValueError(f"Between 1 and {MAX_HTTPS_IPS} HTTPS IPs are required")
+        addresses = tuple(dict.fromkeys(ipaddress.ip_address(value) for value in values))
+        object.__setattr__(self, "https_addresses", addresses)
         ipaddress.ip_address(self.dns_ip)
 
     def allowed_target(self, authority: str):
-        ip = ipaddress.ip_address(self.https_ip)
-        if ip.version == 6:
-            # Android may serialize an IPv6 CONNECT authority in full
-            # (uncompressed) form while Python compresses it. Compare the
-            # canonical address and port, not the literal text.
-            parsed = parse_ipv6_authority(authority)
-            if parsed is not None and parsed == (ip, 443):
+        for ip in self.https_addresses:
+            if ip.version == 6:
+                # Android may serialize an IPv6 CONNECT authority in full
+                # (uncompressed) form while Python compresses it. Compare the
+                # canonical address and port, not the literal text.
+                parsed = parse_ipv6_authority(authority)
+                if parsed is not None and parsed == (ip, 443):
+                    return (str(ip), 443)
+            elif authority == f"{ip}:443":
                 return (str(ip), 443)
-        elif authority == f"{ip}:443":
-            return (str(ip), 443)
         if authority == f"{self.dns_host}:853":
             return (str(ipaddress.ip_address(self.dns_ip)), 853)
         return None
@@ -140,8 +182,11 @@ def send_staged(peer: socket.socket, staged: bytearray) -> bool:
     return True
 
 
-def relay(tls: ssl.SSLSocket, upstream: socket.socket):
-    deadline = time.monotonic() + MAX_SESSION_SECONDS
+def relay(tls: ssl.SSLSocket, upstream: socket.socket, limits: "GatewayLimits | None" = None):
+    """Relay until EOF, the byte budget or the session deadline; returns byte totals."""
+    session_seconds = MAX_SESSION_SECONDS if limits is None else limits.session_seconds
+    max_bytes = MAX_BYTES_PER_DIRECTION if limits is None else limits.max_bytes_per_direction
+    deadline = time.monotonic() + session_seconds
     totals = {tls: 0, upstream: 0}
     # Bytes already read from one peer that the other peer has not accepted yet,
     # keyed by destination and never more than one 4 KiB chunk, so a slow or
@@ -149,7 +194,13 @@ def relay(tls: ssl.SSLSocket, upstream: socket.socket):
     staged = {tls: bytearray(), upstream: bytearray()}
     client_read_open = True
     client_eof_forwarded = False
-    # One thread handles both directions; no unbounded queues or per-client workers.
+    # One thread per client handles both directions; no unbounded queues.
+    result = {"up": 0, "down": 0, "end": "deadline"}
+
+    def done(end):
+        result.update(up=totals[tls], down=totals[upstream], end=end)
+        return result
+
     while time.monotonic() < deadline:
         readable = []
         if client_read_open and not staged[upstream]:
@@ -162,17 +213,17 @@ def relay(tls: ssl.SSLSocket, upstream: socket.socket):
             ready.append(tls)
         for destination in writing:
             if not send_staged(destination, staged[destination]):
-                return
+                return done("peer_send_failed")
         for source in ready:
             destination = upstream if source is tls else tls
             source.settimeout(0.5)
             try:
-                chunk = source.recv(min(4096, MAX_BYTES_PER_DIRECTION - totals[source] + 1))
+                chunk = source.recv(min(4096, max_bytes - totals[source] + 1))
             except socket.timeout:
                 continue
             if not chunk:
                 if source is upstream:
-                    return
+                    return done("upstream_eof")
                 # A client can finish its request without closing its read
                 # direction. Preserve the upstream response instead of
                 # discarding it at the first client-side EOF; its final request
@@ -180,72 +231,172 @@ def relay(tls: ssl.SSLSocket, upstream: socket.socket):
                 client_read_open = False
                 continue
             totals[source] += len(chunk)
-            if totals[source] > MAX_BYTES_PER_DIRECTION:
-                return
+            if totals[source] > max_bytes:
+                return done("byte_budget")
             staged[destination] += chunk
             if not send_staged(destination, staged[destination]):
-                return
+                return done("peer_send_failed")
         if not client_read_open and not client_eof_forwarded and not staged[upstream]:
             try:
                 upstream.shutdown(socket.SHUT_WR)
             except OSError:
-                return
+                return done("upstream_shutdown_failed")
             client_eof_forwarded = True
+    return done("deadline")
 
 
-def handle_client(tls: ssl.SSLSocket, config: GatewayConfig):
-    tls.settimeout(3)
-    request = read_request(tls, time.monotonic() + 3)
+def handle_client(tls: ssl.SSLSocket, config: GatewayConfig, limits: "GatewayLimits | None" = None) -> str:
+    """Serve one authenticated CONNECT; returns a short outcome code for the log."""
+    limits = limits or GatewayLimits()
+    tls.settimeout(limits.header_timeout)
+    request = read_request(tls, time.monotonic() + limits.header_timeout)
     target = authorize(request, config)
     if target is None:
         tls.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
-        return
+        return "403 forbidden (bad token, header or target)"
+    kind = "dns" if target[1] == 853 else "https"
     # Never resolve client-provided names or connect before exact bearer+target approval.
     try:
-        upstream = socket.create_connection(target, timeout=3)
-    except OSError:
+        upstream = socket.create_connection(target, timeout=limits.connect_timeout)
+    except OSError as error:
         tls.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-        return
+        return f"502 upstream {kind} connect failed: {type(error).__name__}"
     with upstream:
         tls.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
-        relay(tls, upstream)
+        totals = relay(tls, upstream, limits) or {}
+    return (f"200 {kind} relay ended: {totals.get('end', '?')}, "
+            f"up {totals.get('up', 0)} B, down {totals.get('down', 0)} B")
 
 
-def serve_loopback(config: GatewayConfig, cert: str, key: str, port: int):
+def checked_bind_address(value: str, allow_non_loopback: bool) -> str:
+    """Return a numeric IPv4 listen address, or raise ValueError.
+
+    Loopback is the default. Any other address must be one specific unicast
+    interface address and requires the caller's explicit acknowledgement;
+    wildcard, multicast, broadcast and hostnames are always refused.
+    """
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        raise ValueError("Bind address must be a numeric IPv4 address") from None
+    if address.is_loopback:
+        return str(address)
+    if address.is_unspecified or address.is_multicast or address == ipaddress.IPv4Address("255.255.255.255"):
+        raise ValueError("Bind address must be one specific interface address")
+    if not allow_non_loopback:
+        raise ValueError("Non-loopback bind requires --allow-non-loopback-bind")
+    return str(address)
+
+
+def log_session(session: int, outcome: str, started: float):
+    # Outcome codes and exception class names only: no token, request or address.
+    print(f"session {session}: {outcome} ({time.monotonic() - started:.1f}s)",
+          file=sys.stderr, flush=True)
+
+
+def serve_one(peer: socket.socket, context: ssl.SSLContext, config: GatewayConfig,
+              limits: GatewayLimits, session: int):
+    started = time.monotonic()
+    stage = "tls handshake"
+    try:
+        with peer:
+            peer.settimeout(limits.handshake_timeout)  # Bound TLS handshake before wrap_socket.
+            with context.wrap_socket(peer, server_side=True) as tls:
+                stage = "connect request"
+                outcome = handle_client(tls, config, limits)
+        log_session(session, outcome, started)
+    except (OSError, ValueError, TimeoutError) as error:
+        # Invalid peers are discarded; only the stage and exception class are logged.
+        log_session(session, f"{stage} failed: {type(error).__name__}", started)
+
+
+def serve_loopback(config: GatewayConfig, cert: str, key: str, port: int, bind: str = "127.0.0.1",
+                   limits: "GatewayLimits | None" = None, ready=None):
+    limits = limits or GatewayLimits()
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
-    # Hardcoded loopback: no CLI option may expose a public relay.
+    slots = threading.BoundedSemaphore(limits.max_clients)
+    sessions = itertools.count(1)
+    # Callers pass a checked_bind_address() result; loopback unless acknowledged.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", port))
-        listener.listen(1)
-        print(f"Loopback test gateway on 127.0.0.1:{listener.getsockname()[1]}", flush=True)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((bind, port))
+        listener.listen(limits.backlog)
+        label = "Loopback" if ipaddress.IPv4Address(bind).is_loopback else "NON-LOOPBACK"
+        print(f"{label} test gateway on {bind}:{listener.getsockname()[1]} "
+              f"(max {limits.max_clients} clients, session {limits.session_seconds:g}s)", flush=True)
+        if ready is not None:
+            ready(listener.getsockname())
         while True:
             peer, _ = listener.accept()
-            with peer:
-                peer.settimeout(3)  # Bound TLS handshake before wrap_socket.
+            session = next(sessions)
+            if not slots.acquire(blocking=False):
+                # Fail fast: a queued client would only time out behind a long relay.
+                peer.close()
+                log_session(session, "refused: all client slots busy", time.monotonic())
+                continue
+
+            def run(peer=peer, session=session):
                 try:
-                    with context.wrap_socket(peer, server_side=True) as tls:
-                        handle_client(tls, config)
-                except (OSError, ValueError, TimeoutError):
-                    # Invalid peers are discarded; no tokens, requests or addresses logged.
-                    continue
+                    serve_one(peer, context, config, limits, session)
+                finally:
+                    slots.release()
+
+            threading.Thread(target=run, name=f"gateway-session-{session}", daemon=True).start()
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cert", required=True)
     parser.add_argument("--key", required=True)
-    parser.add_argument("--https-ip", required=True)
+    parser.add_argument("--https-ip", required=True, action="append",
+                        help=f"approved HTTPS destination IP; repeat for each A/AAAA record "
+                             f"of the one test host (max {MAX_HTTPS_IPS})")
     parser.add_argument("--dns-host", required=True)
     parser.add_argument("--dns-ip", required=True)
     parser.add_argument("--port", type=int, default=0)
-    args = parser.parse_args()
+    parser.add_argument("--bind", default="127.0.0.1",
+                        help="IPv4 listen address (default 127.0.0.1)")
+    parser.add_argument("--allow-non-loopback-bind", action="store_true",
+                        help="acknowledge that a non-loopback --bind is reachable from other hosts")
+    defaults = GatewayLimits()
+    parser.add_argument("--handshake-timeout", type=float, default=defaults.handshake_timeout,
+                        help="seconds for the client TLS handshake (default %(default)s)")
+    parser.add_argument("--header-timeout", type=float, default=defaults.header_timeout,
+                        help="seconds for the whole CONNECT header (default %(default)s)")
+    parser.add_argument("--connect-timeout", type=float, default=defaults.connect_timeout,
+                        help="seconds for the upstream TCP connect (default %(default)s)")
+    parser.add_argument("--session-seconds", type=float, default=defaults.session_seconds,
+                        help="maximum relay lifetime (default %(default)s)")
+    parser.add_argument("--max-bytes", type=int, default=defaults.max_bytes_per_direction,
+                        help="byte budget per relay direction (default %(default)s)")
+    parser.add_argument("--max-clients", type=int, default=defaults.max_clients,
+                        help="concurrent clients; extra ones are refused (default %(default)s)")
+    parser.add_argument("--backlog", type=int, default=defaults.backlog,
+                        help="listen() backlog (default %(default)s)")
+    args = parser.parse_args(argv)
     if args.port not in range(65536):
         parser.error("Port outside 0..65535")
+    try:
+        args.bind = checked_bind_address(args.bind, args.allow_non_loopback_bind)
+        args.limits = GatewayLimits(
+            args.handshake_timeout, args.header_timeout, args.connect_timeout,
+            args.session_seconds, args.max_bytes, args.max_clients, args.backlog)
+        if len(args.https_ip) > MAX_HTTPS_IPS:
+            raise ValueError(f"At most {MAX_HTTPS_IPS} --https-ip values")
+        for value in args.https_ip:
+            ipaddress.ip_address(value)
+    except ValueError as error:
+        parser.error(str(error))
+    return args
+
+
+def main():
+    args = parse_args()
     token = os.environ.get("BETTERNET_TEST_GATEWAY_TOKEN", "")
     config = GatewayConfig(token, args.https_ip, args.dns_host, args.dns_ip)
-    serve_loopback(config, args.cert, args.key, args.port)
+    serve_loopback(config, args.cert, args.key, args.port, args.bind, args.limits)
 
 
 if __name__ == "__main__":

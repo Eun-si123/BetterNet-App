@@ -29,7 +29,7 @@ internal fun exchangeOneTunDnsQueryOverTls(
     val snapshot = request.copy(bytes = request.bytes.clone())
     val handle = pending.register(snapshot) ?: return@use false
     try {
-        exchangeRegisteredTunDnsQuery(tls, snapshot, handle, pending, output, mtu, timeoutMs) { _, _ -> true } != null
+        exchangeRegisteredTunDnsQuery(tls, snapshot, handle, pending, output, mtu, timeoutMs, approve = { _, _ -> true }) != null
     } finally {
         pending.cancel(handle)
     }
@@ -48,12 +48,15 @@ private fun <T : Any> exchangeRegisteredTunDnsQuery(
     mtu: Int,
     timeoutMs: Int,
     approve: (ByteArray, ByteArray) -> T?,
+    // The approved message to hand to the app; it may be the upstream reply
+    // reduced to approved answers, never a message with extra records.
+    deliver: (T, ByteArray) -> ByteArray = { _, response -> response },
 ): T? {
     val header = parseTunPacketHeader(snapshot.bytes, snapshot.bytes.size) ?: return null
     val query = snapshot.bytes.copyOfRange(header.transportOffset + 8, snapshot.bytes.size)
     val response = exchangeOneDnsMessageOverTls(tls, query, timeoutMs)
     val approved = approve(query, response) ?: return null
-    val reply = pending.consume(handle, response, mtu) ?: return null
+    val reply = pending.consume(handle, deliver(approved, response), mtu) ?: return null
     // Never retry an uncertain partial TUN write or return an authorization
     // when its matching DNS answer failed to reach the selected app.
     output.write(reply)
@@ -115,6 +118,9 @@ internal fun exchangeOneTunDnsQueryThroughGatewayAndBindTestDestination(
     // A wall-clock timestamp here would silently reject every legitimate SYN
     // when the future session owner passes Android elapsedRealtime().
     clockMillis: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+    tcpConnectBudgetMs: Int? = null,
+    // Every owner-approved IP of the one test host (same family as allowedTestAddress).
+    allowedTestAddresses: Collection<InetAddress> = listOf(allowedTestAddress),
 ): DnsDestinationBinding? {
     require(isValidGatewayName(expectedHost)) { "Invalid test destination hostname" }
     // No underlying-network DNS lookup, socket protection, CONNECT credential,
@@ -125,10 +131,12 @@ internal fun exchangeOneTunDnsQueryThroughGatewayAndBindTestDestination(
     if (!isApprovedTestDnsQuestion(query, expectedHost, allowedTestAddress)) return null
     return exchangeOneTunDnsQueryThroughGatewayChecked(
         gatewayAddress, gatewayName, dnsServerName, bearerToken, timeoutMs,
-        protect, request, pending, output, mtu, gatewayTlsFactory, destinationTlsFactory, bind
+        protect, request, pending, output, mtu, gatewayTlsFactory, destinationTlsFactory, bind,
+        tcpConnectBudgetMs = tcpConnectBudgetMs,
+        deliver = { binding, _ -> binding.deliveredResponse },
     ) { query, response ->
         DnsDestinationBinding.fromCorrelatedResponse(
-            query, response, expectedHost, allowedTestAddress, clockMillis()
+            query, response, expectedHost, allowedTestAddresses, clockMillis()
         )
     }
 }
@@ -147,6 +155,8 @@ private fun <T : Any> exchangeOneTunDnsQueryThroughGatewayChecked(
     gatewayTlsFactory: SSLSocketFactory,
     destinationTlsFactory: SSLSocketFactory,
     bind: (Socket) -> Unit,
+    tcpConnectBudgetMs: Int? = null,
+    deliver: (T, ByteArray) -> ByteArray = { _, response -> response },
     approve: (ByteArray, ByteArray) -> T?,
 ): T? {
     require(mtu in 1280..9000) { "TUN MTU must be bounded" }
@@ -160,11 +170,12 @@ private fun <T : Any> exchangeOneTunDnsQueryThroughGatewayChecked(
         try {
             val tls = connectVerifiedDestinationTlsThroughGateway(
                 gatewayAddress, gatewayName, dnsServerName, 853, bearerToken,
-                timeoutMs, protect, gatewayTlsFactory, destinationTlsFactory, bind
+                timeoutMs, protect, gatewayTlsFactory, destinationTlsFactory, bind,
+                tcpConnectBudgetMs = tcpConnectBudgetMs,
             )
             return tls.use {
                 exchangeRegisteredTunDnsQuery(
-                    it, snapshot, handle, pending, output, mtu, timeoutMs, approve
+                    it, snapshot, handle, pending, output, mtu, timeoutMs, approve, deliver
                 )
             }
         } finally {

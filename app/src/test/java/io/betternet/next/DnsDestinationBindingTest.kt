@@ -160,4 +160,93 @@ class DnsDestinationBindingTest {
         }
         assertEquals(0, protectionCalls)
     }
+
+    private fun ipv4(value: String) = InetAddress.getByName(value)
+
+    /** A reply carrying several A records, as example.com returns via 8.8.8.8. */
+    internal fun multiResponse(query: ByteArray, addresses: List<ByteArray>, ttl: Int = 30): ByteArray =
+        query.clone().apply {
+            this[2] = 0x81.toByte()
+            this[3] = 0x80.toByte()
+            this[7] = addresses.size.toByte()
+        } + addresses.fold(byteArrayOf()) { bytes, address ->
+            bytes + byteArrayOf(
+                0xc0.toByte(), 0x0c, 0, query[query.size - 3], 0, 1,
+                0, 0, 0, ttl.toByte(), 0, address.size.toByte(),
+            ) + address
+        }
+
+    @Test fun everyApprovedARecordIsGrantedAndDeliveredUnchanged() {
+        val first = ipv4("172.66.147.243")
+        val second = ipv4("104.20.23.154")
+        val q = query(1)
+        val answer = multiResponse(q, listOf(first.address, second.address))
+        val binding = DnsDestinationBinding.fromCorrelatedResponse(
+            q, answer, "dns.example", listOf(second, first), 100)!!
+        assertEquals(listOf(first, second), binding.addresses.toList()) // resolver order
+        assertArrayEquals(answer, binding.deliveredResponse)
+        val packets = TunTcpSynAckTest()
+        // A single-IP allowlist (the old behaviour) must still refuse the other answer's SYN.
+        val narrow = DnsDestinationBinding.fromCorrelatedResponse(q, answer, "dns.example", first, 100)!!
+        assertEquals(setOf(first), narrow.addresses)
+        assertFalse(narrow.allows(packets.request(4, destinationSeed = 80), 100))
+    }
+
+    @Test fun unapprovedAnswersAreRemovedFromTheReplyTheAppSees() {
+        val approved = ipv4("104.20.23.154")
+        val other = ipv4("172.66.147.243")
+        for (ednsQuery in listOf(false, true)) {
+            val opt = byteArrayOf(0, 0, 41, 4, 0xd0.toByte(), 0, 0, 0, 0, 0, 0)
+            val base = query(1)
+            val q = if (ednsQuery) base.clone().apply { this[11] = 1 } + opt else base
+            val raw = multiResponse(base, listOf(other.address, approved.address))
+            val answer = if (ednsQuery) raw.clone().apply { this[11] = 1 } + opt else raw
+            val binding = DnsDestinationBinding.fromCorrelatedResponse(
+                q, answer, "dns.example", listOf(approved), 100)!!
+            assertEquals(setOf(approved), binding.addresses)
+            val delivered = binding.deliveredResponse
+            assertEquals(1, delivered[7].toInt())
+            val expected = multiResponse(base, listOf(approved.address)).let {
+                if (ednsQuery) it.clone().apply { this[11] = 1 } + opt else it
+            }
+            assertArrayEquals(expected, delivered)
+            // The reduced reply is itself a valid, correlated, approved answer.
+            assertNotNull(DnsDestinationBinding.fromCorrelatedResponse(
+                q, delivered, "dns.example", listOf(approved), 100))
+        }
+    }
+
+    @Test fun multiAnswerRepliesStillFailClosed() {
+        val a = ipv4("172.66.147.243")
+        val b = ipv4("104.20.23.154")
+        val q = query(1)
+        fun parse(response: ByteArray, allowed: List<InetAddress> = listOf(a, b)) =
+            DnsDestinationBinding.fromCorrelatedResponse(q, response, "dns.example", allowed, 100)
+        val good = multiResponse(q, listOf(a.address, b.address))
+        assertNotNull(parse(good))
+        assertNull(parse(good, listOf(ipv4("93.184.216.34")))) // no approved answer
+        assertNull(parse(good.clone().apply { this[7] = 3 })) // declared more than present
+        assertNull(parse(good + byteArrayOf(0))) // trailing bytes
+        assertNull(parse(good.clone().apply { this[q.size + 16 + 3] = 5 })) // 2nd answer CNAME
+        assertNull(parse(good.clone().apply { this[q.size + 16 + 1] = 0x20 })) // 2nd answer other name
+        assertNull(parse(multiResponse(q, List(9) { a.address }))) // too many answers
+        // A zero-TTL record grants nothing; the other one still does.
+        val zero = good.clone().apply { this[q.size + 9] = 0 }
+        assertEquals(setOf(b), parse(zero)!!.addresses)
+    }
+
+    @Test fun ednsResponseMayCarryWellFormedOptionsSuchAsPadding() {
+        val opt = byteArrayOf(0, 0, 41, 4, 0xd0.toByte(), 0, 0, 0, 0, 0, 0)
+        val syn = TunTcpSynAckTest().request(4)
+        val base = query(1)
+        val q = base.clone().apply { this[11] = 1 } + opt
+        // OPT with RDLEN 8: one padding option (code 12) of 4 zero bytes.
+        val padded = byteArrayOf(0, 0, 41, 4, 0xd0.toByte(), 0, 0, 0, 0, 0, 8, 0, 12, 0, 4, 0, 0, 0, 0)
+        val answer = response(base, syn.header.destination.address).clone().apply { this[11] = 1 } + padded
+        assertNotNull(DnsDestinationBinding.fromCorrelatedResponse(
+            q, answer, "dns.example", syn.header.destination, 100))
+        val truncatedOption = answer.copyOf(answer.size - 1).apply { this[size - 9] = 7 }
+        assertNull(DnsDestinationBinding.fromCorrelatedResponse(
+            q, truncatedOption, "dns.example", syn.header.destination, 100))
+    }
 }

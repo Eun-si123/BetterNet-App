@@ -79,6 +79,7 @@ class RestrictedTestTunDispatcherTest {
 
     @Test fun dormantCompositionDoesNotResolveGatewayUntilExactApprovedDnsQuestion() {
         for (version in listOf(4, 6)) {
+            val failures = mutableListOf<Pair<Throwable, A1FailureStage?>>()
             val syn = packets.request(version)
             val p = plan(syn)
             var lookups = 0
@@ -93,6 +94,7 @@ class RestrictedTestTunDispatcherTest {
                 protect = { throw AssertionError("No socket should be created") },
                 bindToUnderlyingNetwork = { throw AssertionError("No bind expected") },
                 elapsedRealtimeMillis = { 100L },
+                onFlowFailure = { failure, stage -> failures += failure to stage },
             )
             val output = ByteArrayOutputStream()
             // No DNS grant: even an otherwise valid SYN cannot dial.
@@ -105,14 +107,13 @@ class RestrictedTestTunDispatcherTest {
             assertEquals(0, lookups)
             assertEquals(0, output.size())
             val approved = bindings.query(if (version == 4) 1 else 28)
-            try {
-                feed(dispatcher, udp(p, payload = approved), output)
-                fail("Expected only the approved query to reach gateway lookup")
-            } catch (expected: IOException) {
-                assertTrue(expected.message!!.contains("underlying-network lookup"))
-            }
+            // The lookup failure is local to this DNS flow: no reply, no grant.
+            assertTrue(feed(dispatcher, udp(p, payload = approved), output))
             assertEquals(1, lookups)
             assertEquals(0, output.size())
+            assertEquals(1, failures.size)
+            assertTrue(failures[0].first.message!!.contains("underlying-network lookup"))
+            assertEquals(A1FailureStage.GATEWAY_DNS, failures[0].second)
             dispatcher.close()
         }
     }
@@ -296,6 +297,251 @@ class RestrictedTestTunDispatcherTest {
         }
     }
 
+    @Test fun disallowedFamilyDnsQuestionGetsScopedNodataWithoutGatewayAccess() {
+        // The selected test route deliberately supports one approved address
+        // family. Do not leave ordinary A/AAAA resolver queries waiting on
+        // an unavailable upstream family; return *only* a local NODATA for
+        // the specifically approved host. Never imply remote DNS authenticity.
+        for (version in listOf(4, 6)) {
+            val syn = packets.request(version)
+            val p = plan(syn)
+            val unsupportedType = if (version == 4) 28 else 1
+            val unsupported = bindings.query(unsupportedType)
+            val offered = mutableListOf<String>()
+            val dispatcher = newDormantRestrictedGatewayDispatcher(
+                plan = p, gatewayName = "gateway.example", gatewayPort = 443,
+                dnsServerName = "dns.example", approvedHost = "dns.example",
+                bearerToken = "ABCDEFGHIJKLMNOP", timeoutMs = 1000,
+                lookupOnUnderlyingNetwork = {
+                    offered.add("lookup"); throw AssertionError("No gateway lookup allowed")
+                },
+                protect = {
+                    offered.add("protect"); throw AssertionError("No gateway socket allowed")
+                },
+                bindToUnderlyingNetwork = {
+                    offered.add("bind"); throw AssertionError("No network binding allowed")
+                },
+                elapsedRealtimeMillis = { 100L },
+            )
+            val output = ByteArrayOutputStream()
+            try {
+                assertTrue(feed(dispatcher, udp(p, payload = unsupported), output))
+                val packet = output.toByteArray()
+                val parsed = parseTunPacketHeader(packet, packet.size)!!
+                assertEquals(53, parsed.sourcePort)
+                assertEquals(49153, parsed.destinationPort)
+                assertEquals(17, parsed.protocol)
+                val payload = packet.copyOfRange(parsed.transportOffset + 8, packet.size)
+                assertEquals(unsupported[0], payload[0])
+                assertEquals(unsupported[1], payload[1])
+                assertEquals(0x81, payload[2].toInt() and 255)
+                assertEquals(0, payload[3].toInt() and 255) // NOERROR/NODATA
+                assertEquals(1, ((payload[4].toInt() and 255) shl 8) or
+                    (payload[5].toInt() and 255))
+                assertTrue("No resource records are authoritative in filtered DNS",
+                    (6..11).all { payload[it] == 0.toByte() })
+                assertEquals(unsupported.size, payload.size) // no additional records
+                assertTrue(offered.isEmpty())
+                output.reset()
+                // Answering the unsupported family must NOT create TCP grant.
+                assertTrue(feed(dispatcher, syn.bytes, output))
+                assertEquals(0, output.size())
+            } finally {
+                dispatcher.close()
+            }
+        }
+    }
+
+    @Test fun scopedNodataPreservesEdnsQueryIdentityAndRefusesInvalidScope() {
+        for (version in listOf(4, 6)) {
+            val syn = packets.request(version)
+            val p = plan(syn)
+            val type = if (version == 4) 28 else 1
+            val approved = if (version == 4) 1 else 28
+            val question = bindings.query(type)
+            val opt = byteArrayOf(0, 0, 41, 4, 0xd0.toByte(), 0, 0, 0, 0, 0, 0)
+            val ednsQuery = question.clone().apply { this[11] = 1 } + opt
+            val requestBytes = udp(p, payload = ednsQuery)
+            val request = TunIngressResult.Packet(
+                requestBytes, parseTunPacketHeader(requestBytes, requestBytes.size)!!
+            )
+            val answer = buildRestrictedTestOtherFamilyNodata(
+                request, "dns.example", p.allowedHttpsAddress, 1280
+            )!!
+            val parsed = parseTunPacketHeader(answer, answer.size)!!
+            val dns = answer.copyOfRange(parsed.transportOffset + 8, answer.size)
+            assertEquals(0x81, dns[2].toInt() and 255)
+            assertEquals(0, dns[3].toInt() and 255)
+            assertArrayEquals("NODATA drops EDNS OPT without changing question",
+                question, dns.clone().apply { this[2] = 1 })
+            assertNull(buildRestrictedTestOtherFamilyNodata(
+                request, "other.example", p.allowedHttpsAddress, 1280))
+            val correctType = udp(p, payload = bindings.query(approved))
+            assertNull(buildRestrictedTestOtherFamilyNodata(
+                TunIngressResult.Packet(
+                    correctType, parseTunPacketHeader(correctType, correctType.size)!!
+                ), "dns.example", p.allowedHttpsAddress, 1280
+            ))
+            val wrongName = udp(p, payload = bindings.query(type)
+                .apply { this[13] = 'x'.code.toByte() })
+            assertNull(buildRestrictedTestOtherFamilyNodata(
+                TunIngressResult.Packet(
+                    wrongName, parseTunPacketHeader(wrongName, wrongName.size)!!
+                ), "dns.example", p.allowedHttpsAddress, 1280
+            ))
+            val corrupted = requestBytes.clone().apply { this[lastIndex] =
+                (this[lastIndex].toInt() xor 1).toByte() }
+            assertNull(buildRestrictedTestOtherFamilyNodata(
+                TunIngressResult.Packet(corrupted, request.header),
+                "dns.example", p.allowedHttpsAddress, 1280
+            ))
+        }
+    }
+
+    @Test fun parallelAAndAaaaQueriesCannotEraseAStillValidAuthorizedGrant() {
+        // Real Android/browser resolvers commonly ask both A and AAAA for a
+        // hostname. A protected, independently approved A grant should survive
+        // a *different QTYPE* for exactly the same hostname, even though only
+        // the approved family may open an authenticated TCP CONNECT.
+        for (version in listOf(4, 6)) {
+            val syn = packets.request(version)
+            val p = plan(syn)
+            val matchingType = if (version == 4) 1 else 28
+            val otherType = if (matchingType == 1) 28 else 1
+            val match = bindings.query(matchingType)
+            val supplementary = bindings.query(otherType)
+            var dnsCalls = 0
+            var dials = 0
+            var closes = 0
+            val dispatcher = RestrictedTestTunDispatcher(p,
+                { packet, _ ->
+                    dnsCalls++
+                    val header = packet.header
+                    val question = packet.bytes.copyOfRange(
+                        header.transportOffset + 8, packet.bytes.size
+                    )
+                    if (question.contentEquals(match)) bindings.bindingFor(syn) else null
+                },
+                { approved, initial, output, time ->
+                    dials++
+                    assertEquals(syn.header.destination, approved.address)
+                    OfflineTcpTunBridge(
+                        ByteArrayInputStream(byteArrayOf()),
+                        ByteArrayOutputStream(), p.mtu, 100L,
+                        allowedDestination = approved.address,
+                        onClose = { closes++ },
+                    ).also {
+                        assertTrue(it.pumpOneTunPacket(
+                            ByteArrayInputStream(initial.bytes), output, time))
+                    }
+                })
+            val output = ByteArrayOutputStream()
+            assertTrue(feed(dispatcher, udp(p, payload = match), output, 100))
+            assertTrue(feed(dispatcher, udp(p, payload = supplementary), output, 101))
+            assertEquals(2, dnsCalls)
+            assertEquals(0, dials)
+            assertTrue(feed(dispatcher, syn.bytes, output, 102))
+            assertEquals("Complementary family DNS must not erase the valid grant", 1, dials)
+            assertTrue("Expected SYN-ACK", output.size() > 0)
+            // A retransmitted SYN cannot spend the prior DNS grant again:
+            // it is handled by the same authenticated bridge, not a new dial.
+            assertTrue(feed(dispatcher, syn.bytes, ByteArrayOutputStream(), 103))
+            assertEquals(1, dials)
+            dispatcher.close()
+            assertEquals(1, closes)
+        }
+    }
+
+    @Test fun complementaryQueryCannotRefreshExpiredAuthorizedDnsGrant() {
+        for (version in listOf(4, 6)) {
+            val syn = packets.request(version)
+            val p = plan(syn)
+            val selectedType = if (version == 4) 1 else 28
+            val alternateType = if (selectedType == 1) 28 else 1
+            var connectCount = 0
+            val dispatcher = RestrictedTestTunDispatcher(p,
+                { packet, _ ->
+                    val question = packet.bytes.copyOfRange(
+                        packet.header.transportOffset + 8, packet.bytes.size
+                    )
+                    if (question.contentEquals(bindings.query(selectedType)))
+                        bindings.bindingFor(syn, now = 100)
+                    else null
+                },
+                { _, _, _, _ ->
+                    connectCount++
+                    throw AssertionError("Expired DNS grant must not open a TCP tunnel")
+                })
+            assertTrue(feed(dispatcher, udp(p, payload = bindings.query(selectedType)),
+                time = 100))
+            assertTrue(feed(dispatcher, udp(p, payload = bindings.query(alternateType)),
+                time = 30_100))
+            assertTrue(feed(dispatcher, syn.bytes, time = 30_101))
+            assertEquals(0, connectCount)
+            dispatcher.close()
+        }
+    }
+
+    @Test fun caseChangedComplementaryQueryIsAllowedButOtherQuestionTypeRevokes() {
+        for (version in listOf(4, 6)) {
+            val syn = packets.request(version)
+            val p = plan(syn)
+            val selectedType = if (version == 4) 1 else 28
+            val alternateType = if (selectedType == 1) 28 else 1
+            val selected = bindings.query(selectedType)
+            val alternate = bindings.query(alternateType).apply {
+                // DNS label comparison is case-insensitive (RFC 4343).
+                this[13] = 'D'.code.toByte()
+            }
+            var dials = 0
+            val dispatcher = RestrictedTestTunDispatcher(p,
+                { packet, _ ->
+                    val q = packet.bytes.copyOfRange(
+                        packet.header.transportOffset + 8, packet.bytes.size
+                    )
+                    if (q.contentEquals(selected)) bindings.bindingFor(syn) else null
+                },
+                { _, _, _, _ ->
+                    dials++
+                    throw AssertionError("Nonapproved grant must be withheld")
+                })
+            assertTrue(feed(dispatcher, udp(p, payload = selected), time = 100))
+            assertTrue(feed(dispatcher, udp(p, payload = alternate), time = 101))
+            // This query is neither an alternate A/AAAA request nor an
+            // approved successful new lookup, and must revoke the grant.
+            val unsupportedType = bindings.query(15) // MX, same owner name.
+            assertTrue(feed(dispatcher, udp(p, payload = unsupportedType), time = 102))
+            assertTrue(feed(dispatcher, syn.bytes, time = 103))
+            assertEquals(0, dials)
+            dispatcher.close()
+        }
+    }
+
+    @Test fun unrelatedOrMalformedQueryStillRevokesOneUseDnsGrant() {
+        for (version in listOf(4, 6)) {
+            val syn = packets.request(version)
+            val p = plan(syn)
+            val approvedType = if (version == 4) 1 else 28
+            val wrong = bindings.query(if (approvedType == 1) 28 else 1)
+                .apply { this[13] = 'x'.code.toByte() }
+            var dials = 0
+            val dispatcher = RestrictedTestTunDispatcher(p,
+                { packet, _ ->
+                    val query = packet.bytes.copyOfRange(
+                        packet.header.transportOffset + 8, packet.bytes.size)
+                    if (query.contentEquals(bindings.query(approvedType)))
+                        bindings.bindingFor(syn)
+                    else null
+                },
+                { _, _, _, _ -> dials++; throw AssertionError("Revoked grant") })
+            assertTrue(feed(dispatcher, udp(p, payload = bindings.query(approvedType)), time = 100))
+            assertTrue(feed(dispatcher, udp(p, payload = wrong), time = 101))
+            assertTrue(feed(dispatcher, syn.bytes, time = 102))
+            assertEquals(0, dials)
+            dispatcher.close()
+        }
+    }
+
     @Test fun rejectedOrExpiredDnsGrantCannotOpenGateway() {
         for (version in listOf(4, 6)) {
             val syn = packets.request(version)
@@ -317,20 +563,84 @@ class RestrictedTestTunDispatcherTest {
         }
     }
 
-    @Test fun callbackFailureClosesSessionAndCannotRetryCredentialUse() {
+    @Test fun gatewayFlowFailureIsReportedAndCannotRetryCredentialWithoutFreshDns() {
+        val syn = packets.request(4)
+        val p = plan(syn)
+        var calls = 0
+        val failures = mutableListOf<Throwable>()
+        val dispatcher = RestrictedTestTunDispatcher(p,
+            { _, _ -> bindings.bindingFor(syn) },
+            { _, _, _, _ -> calls++; throw IOException("CONNECT failed") },
+            onFlowFailure = { failure, _ -> failures += failure })
+        assertTrue(feed(dispatcher, udp(p)))
+        // The failed flow is reported; the test keeps running.
+        assertTrue(feed(dispatcher, syn.bytes))
+        assertEquals(listOf("CONNECT failed"), failures.map { it.message })
+        // The DNS grant was spent: a retransmitted SYN cannot reuse the credential.
+        assertTrue(feed(dispatcher, syn.bytes))
+        assertEquals(1, calls)
+        // A fresh DNS grant allows one new attempt.
+        assertTrue(feed(dispatcher, udp(p)))
+        assertTrue(feed(dispatcher, syn.bytes))
+        assertEquals(2, calls)
+    }
+
+    @Test fun repeatedGatewayFlowFailuresStopTheTest() {
         val syn = packets.request(4)
         val p = plan(syn)
         var calls = 0
         val dispatcher = RestrictedTestTunDispatcher(p,
             { _, _ -> bindings.bindingFor(syn) },
-            { _, _, _, _ -> calls++; throw IOException("CONNECT failed") })
+            { _, _, _, _ -> calls++; throw java.net.SocketTimeoutException("slow gateway") },
+            maxConsecutiveFlowFailures = 3)
+        repeat(2) {
+            assertTrue(feed(dispatcher, udp(p)))
+            assertTrue(feed(dispatcher, syn.bytes))
+        }
         assertTrue(feed(dispatcher, udp(p)))
         try {
             feed(dispatcher, syn.bytes)
-            fail("Gateway failure must propagate")
-        } catch (_: IOException) { }
-        assertFalse(feed(dispatcher, syn.bytes))
-        assertEquals(1, calls)
+            fail("Third consecutive failure must stop the test")
+        } catch (limit: RestrictedGatewayFlowFailureLimit) {
+            assertEquals("slow gateway", limit.cause!!.message)
+        }
+        assertEquals(3, calls)
+        assertFalse(feed(dispatcher, udp(p)))
+    }
+
+    @Test fun tunWriteFailureInsideAFlowStaysFatal() {
+        val syn = packets.request(4)
+        val p = plan(syn)
+        val brokenTun = object : java.io.OutputStream() {
+            override fun write(value: Int) = throw IOException("TUN write failed")
+            override fun write(b: ByteArray, off: Int, len: Int) = throw IOException("TUN write failed")
+        }
+        var reported = 0
+        val dispatcher = RestrictedTestTunDispatcher(p,
+            { _, output -> output.write(byteArrayOf(1)); null },
+            { _, _, _, _ -> throw AssertionError("No TCP") },
+            onFlowFailure = { _, _ -> reported++ })
+        try {
+            dispatcher.pumpOneTunPacket(ByteArrayInputStream(udp(p)), brokenTun, 100)
+            fail("A TUN write failure must stop the test")
+        } catch (expected: IOException) {
+            assertEquals("TUN write failed", expected.message)
+        }
+        assertEquals(0, reported)
+        assertFalse(feed(dispatcher, udp(p)))
+    }
+
+    @Test fun nonIoFailureSuchAsRevalidationStaysFatal() {
+        val syn = packets.request(4)
+        val p = plan(syn)
+        val dispatcher = RestrictedTestTunDispatcher(p,
+            { _, _ -> throw IllegalStateException("VPN permission was revoked") },
+            { _, _, _, _ -> throw AssertionError("No TCP") })
+        try {
+            feed(dispatcher, udp(p))
+            fail("Revalidation failure must stop the test")
+        } catch (expected: IllegalStateException) { }
+        assertFalse(feed(dispatcher, udp(p)))
     }
 
     @Test fun dispatcherPreservesOriginalExceptionWhenBridgeCloseThrowsSameInstance() {
@@ -495,10 +805,11 @@ class RestrictedTestTunDispatcherTest {
         }
     }
 
-    @Test fun gatewayReadFailureClosesWholeDispatcher() {
+    @Test fun gatewayReadFailureEndsOnlyThatFlow() {
         val syn = packets.request(4)
         val p = plan(syn)
         var releases = 0
+        val failures = mutableListOf<Pair<Throwable, A1FailureStage?>>()
         val dispatcher = RestrictedTestTunDispatcher(p,
             { _, _ -> bindings.bindingFor(syn) },
             { approved, initial, output, time ->
@@ -513,15 +824,17 @@ class RestrictedTestTunDispatcherTest {
                     assertTrue(it.pumpOneTunPacket(ByteArrayInputStream(
                         packets.finalAck(syn, 123L).bytes), output, time + 1))
                 }
-            })
+            },
+            onFlowFailure = { failure, stage -> failures += failure to stage })
         assertTrue(feed(dispatcher, udp(p)))
         assertTrue(feed(dispatcher, syn.bytes))
-        try {
-            dispatcher.pumpOneGatewayReply(ByteArrayOutputStream(), 102)
-            fail("Gateway failure must abort session")
-        } catch (_: IOException) { }
+        assertFalse(dispatcher.pumpOneGatewayReply(ByteArrayOutputStream(), 102))
         assertEquals(1, releases)
-        assertFalse(feed(dispatcher, syn.bytes))
+        assertEquals("gateway read failed", failures.single().first.message)
+        assertEquals(A1FailureStage.RELAY, failures.single().second)
+        // The dispatcher stays open; nothing is bridged until a fresh DNS grant.
+        assertTrue(feed(dispatcher, syn.bytes))
+        assertFalse(dispatcher.pumpOneGatewayReply(ByteArrayOutputStream(), 103))
     }
 
     @Test fun tunEofClosesSessionWithoutGatewayDial() {
@@ -532,5 +845,34 @@ class RestrictedTestTunDispatcherTest {
         assertFalse(dispatcher.pumpOneTunPacket(ByteArrayInputStream(byteArrayOf()),
             ByteArrayOutputStream(), 100))
         assertFalse(feed(dispatcher, syn.bytes))
+    }
+
+    @Test fun dnsGrantForSeveralApprovedIpsBridgesTheOneTheAppDials() {
+        val first = packets.request(4)
+        val second = packets.request(4, destinationSeed = 80)
+        val p = RestrictedTestTunPlan(first.header.source, InetAddress.getByName("198.18.0.1"),
+            first.header.destination, 1280, listOf(second.header.destination))
+        val q = bindings.query(1)
+        val grant = DnsDestinationBinding.fromCorrelatedResponse(q,
+            bindings.multiResponse(q, listOf(first.header.destination.address,
+                second.header.destination.address)),
+            "dns.example", p.allowedHttpsAddresses, 100)!!
+        val dialed = mutableListOf<InetAddress>()
+        val dispatcher = RestrictedTestTunDispatcher(p,
+            { _, _ -> grant },
+            { approved, initial, tunOutput, time ->
+                dialed += initial.header.destination
+                assertTrue(approved.allows(initial, time))
+                OfflineTcpTunBridge(ByteArrayInputStream(byteArrayOf()), ByteArrayOutputStream(),
+                    p.mtu, 123L, allowedDestination = initial.header.destination).also {
+                    assertTrue(it.pumpOneTunPacket(ByteArrayInputStream(initial.bytes), tunOutput, time))
+                }
+            })
+        val output = ByteArrayOutputStream()
+        assertTrue(feed(dispatcher, udp(p), output))
+        assertTrue(feed(dispatcher, second.bytes, output))
+        assertEquals(listOf(second.header.destination), dialed)
+        assertTrue(output.size() > 0) // SYN-ACK from the second approved IP
+        dispatcher.close()
     }
 }

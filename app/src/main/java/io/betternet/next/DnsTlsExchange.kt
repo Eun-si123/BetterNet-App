@@ -20,6 +20,7 @@ internal fun exchangeOneDnsMessageOverTls(
     timeoutMs: Int,
 ): ByteArray {
     try {
+        A1StageTrace.enter(A1FailureStage.DNS_EXCHANGE)
         require(timeoutMs in 1..10_000) { "DNS exchange timeout must be bounded" }
         require(isSupportedDnsQueryMessage(query)) {
             "Only a bounded, well-formed single-question DNS query is supported"

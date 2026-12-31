@@ -27,11 +27,12 @@ internal fun connectAuthenticatedTestTunnel(
     bearerToken: String,
     tlsFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
     bind: (Socket) -> Unit = {},
+    tcpConnectBudgetMs: Int? = null,
 ): SSLSocket {
     require(isValidGatewayName(destinationHost)) { "Invalid test destination" }
     return connectAuthenticatedTestTunnelAuthority(
         gatewayAddress, gatewayName, timeoutMs, protect, destinationHost,
-        destinationPort, bearerToken, tlsFactory, bind
+        destinationPort, bearerToken, tlsFactory, bind, tcpConnectBudgetMs
     )
 }
 
@@ -46,6 +47,7 @@ internal fun connectAuthenticatedPinnedIpTestTunnel(
     bearerToken: String,
     tlsFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
     bind: (Socket) -> Unit = {},
+    tcpConnectBudgetMs: Int? = null,
 ): SSLSocket {
     require(destinationIp !is Inet6Address || destinationIp.scopeId == 0) {
         "Scoped IPv6 destinations are not supported"
@@ -54,7 +56,7 @@ internal fun connectAuthenticatedPinnedIpTestTunnel(
         else destinationIp.hostAddress
     return connectAuthenticatedTestTunnelAuthority(
         gatewayAddress, gatewayName, timeoutMs, protect, numericHost,
-        destinationPort, bearerToken, tlsFactory, bind
+        destinationPort, bearerToken, tlsFactory, bind, tcpConnectBudgetMs
     )
 }
 
@@ -68,6 +70,7 @@ private fun connectAuthenticatedTestTunnelAuthority(
     bearerToken: String,
     tlsFactory: SSLSocketFactory,
     bind: (Socket) -> Unit,
+    tcpConnectBudgetMs: Int?,
 ): SSLSocket {
     // Validate all untrusted request fields before opening any socket.
     require(timeoutMs in 1..10_000) { "Gateway timeout must be bounded" }
@@ -84,8 +87,10 @@ private fun connectAuthenticatedTestTunnelAuthority(
     val gatewayTls = connectVerifiedGatewayTls(
         gatewayAddress, gatewayName, timeoutMs, protect, tlsFactory = tlsFactory,
         bind = bind, deadlineNanos = deadlineNanos,
+        tcpConnectBudgetMs = tcpConnectBudgetMs,
     )
     try {
+        A1StageTrace.enter(A1FailureStage.GATEWAY_CONNECT)
         remainingResponseTimeoutMs(deadlineNanos, System.nanoTime())
         val authority = "$authorityHost:$destinationPort"
         val request = "CONNECT $authority HTTP/1.1\r\n" +
@@ -117,7 +122,10 @@ private fun connectAuthenticatedTestTunnelAuthority(
                 val lines = String(header.toByteArray(), StandardCharsets.US_ASCII)
                     .dropLast(4).split("\r\n")
                 if (!lines[0].matches(Regex("HTTP/1\\.1 200(?: [ -~]*)?"))) {
-                    throw IOException("Gateway CONNECT rejected")
+                    // Only the numeric status is echoed; e.g. 403 = token or
+                    // target not allowed by the gateway, 502 = upstream failed.
+                    val status = Regex("HTTP/1\\.[01] ([0-9]{3})").find(lines[0])?.groupValues?.get(1)
+                    throw IOException("Gateway CONNECT rejected: HTTP ${status ?: "(malformed status)"}")
                 }
                 for (line in lines.drop(1)) {
                     val colon = line.indexOf(':')
