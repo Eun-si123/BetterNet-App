@@ -83,7 +83,7 @@ Additional verified checks on `5d22549`:
   debug/release runtime dependency verification, the APK secret scan and
   compile-only cache restore.
 
-**No connected Android test handset, no approved external gateway test,
+**No connected Android test handset (owner phone chosen, DEC-027, not yet tested), no external gateway test,
 no real HTTPS browser traffic, and no unrelated-app isolation proof.**
 All these results remain local fixture or static/build evidence. A passing
 GitHub Actions run does not establish A1 DEVICE PASS.
@@ -140,8 +140,12 @@ remains open: it records nine remaining build-tool advisories as of
 cleared. No physical device or active VPN result is inferred from these
 records.
 
-Owner decision (2026-12-02): separate A1 test server, handset undecided; no
-deployment or device activation is authorized by this choice. Current main
+Owner decision (2026-12-28, DEC-027, superseding the 2026-12-02 DEC-026
+separate-server choice): the owner's own Ubuntu Mini PC is the A1 gateway and
+the owner's own phone (expected Android 16) the handset. A draft PR adds an
+acknowledged non-loopback `--bind` and the
+[A1 Mini PC runbook](A1_MINIPC_RUNBOOK.md); nothing is deployed, the
+destination and test app are still open, and A1 remains NOT RUN. Current main
 `5d22549` (2026-12-22 KST): 322 JVM, 62 script and 14 gateway tests PASS
 locally; hosted Android CI, CodeQL, Gitleaks and Agent standards integrity
 PASS on the main push; `check_docs.py` and `agent_feature_map.py validate`

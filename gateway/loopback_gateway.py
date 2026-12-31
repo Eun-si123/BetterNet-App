@@ -1,7 +1,8 @@
-"""Opt-in, loopback-only reference CONNECT gateway for isolated A1 testing.
+"""Opt-in reference CONNECT gateway for isolated A1 testing.
 
-No public bind, automatic deployment, DNS lookup, or general-purpose proxying.
-A real deployment needs a separate security review and operator approval.
+Binds 127.0.0.1 by default. A specific non-loopback IPv4 address (the owner's
+A1 Mini PC, DEC-027) needs an explicit acknowledgement flag. No wildcard bind,
+automatic deployment, DNS lookup, or general-purpose proxying.
 """
 
 import argparse
@@ -211,15 +212,36 @@ def handle_client(tls: ssl.SSLSocket, config: GatewayConfig):
         relay(tls, upstream)
 
 
-def serve_loopback(config: GatewayConfig, cert: str, key: str, port: int):
+def checked_bind_address(value: str, allow_non_loopback: bool) -> str:
+    """Return a numeric IPv4 listen address, or raise ValueError.
+
+    Loopback is the default. Any other address must be one specific unicast
+    interface address and requires the caller's explicit acknowledgement;
+    wildcard, multicast, broadcast and hostnames are always refused.
+    """
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        raise ValueError("Bind address must be a numeric IPv4 address") from None
+    if address.is_loopback:
+        return str(address)
+    if address.is_unspecified or address.is_multicast or address == ipaddress.IPv4Address("255.255.255.255"):
+        raise ValueError("Bind address must be one specific interface address")
+    if not allow_non_loopback:
+        raise ValueError("Non-loopback bind requires --allow-non-loopback-bind")
+    return str(address)
+
+
+def serve_loopback(config: GatewayConfig, cert: str, key: str, port: int, bind: str = "127.0.0.1"):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
-    # Hardcoded loopback: no CLI option may expose a public relay.
+    # Callers pass a checked_bind_address() result; loopback unless acknowledged.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", port))
+        listener.bind((bind, port))
         listener.listen(1)
-        print(f"Loopback test gateway on 127.0.0.1:{listener.getsockname()[1]}", flush=True)
+        label = "Loopback" if ipaddress.IPv4Address(bind).is_loopback else "NON-LOOPBACK"
+        print(f"{label} test gateway on {bind}:{listener.getsockname()[1]}", flush=True)
         while True:
             peer, _ = listener.accept()
             with peer:
@@ -232,7 +254,7 @@ def serve_loopback(config: GatewayConfig, cert: str, key: str, port: int):
                     continue
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cert", required=True)
     parser.add_argument("--key", required=True)
@@ -240,12 +262,25 @@ def main():
     parser.add_argument("--dns-host", required=True)
     parser.add_argument("--dns-ip", required=True)
     parser.add_argument("--port", type=int, default=0)
-    args = parser.parse_args()
+    parser.add_argument("--bind", default="127.0.0.1",
+                        help="IPv4 listen address (default 127.0.0.1)")
+    parser.add_argument("--allow-non-loopback-bind", action="store_true",
+                        help="acknowledge that a non-loopback --bind is reachable from other hosts")
+    args = parser.parse_args(argv)
     if args.port not in range(65536):
         parser.error("Port outside 0..65535")
+    try:
+        args.bind = checked_bind_address(args.bind, args.allow_non_loopback_bind)
+    except ValueError as error:
+        parser.error(str(error))
+    return args
+
+
+def main():
+    args = parse_args()
     token = os.environ.get("BETTERNET_TEST_GATEWAY_TOKEN", "")
     config = GatewayConfig(token, args.https_ip, args.dns_host, args.dns_ip)
-    serve_loopback(config, args.cert, args.key, args.port)
+    serve_loopback(config, args.cert, args.key, args.port, args.bind)
 
 
 if __name__ == "__main__":
